@@ -27,7 +27,7 @@ const { loadPokemon, loadMoves, loadLearnsets, pool, movePool, pickFresh, learns
 const {
   nextQuestion, sameTypes, gradeGuess, MODES, DEXID_OPTIONS,
   DUAL_TYPE_MULTIPLIERS, SINGLE_TYPE_MULTIPLIERS,
-  STAT_SLOTS, STAT_TIERS, isStatDraftMode, pickStatSlot, evaluateStatDraft,
+  STAT_SLOTS, STAT_TIERS, isStatDraftMode, pickStatSlot, evaluateStatDraft, rankStatPick,
 } = await import('../app/js/quiz.js');
 const {
   calculate, statAt, boostMultiplier, LEVEL,
@@ -683,6 +683,60 @@ test('stat draft grading enforces strict > for high and strict < for low', () =>
   assert.equal(evaluateStatDraft(mk('statlow', 199), 'extreme').won, true);
   assert.equal(evaluateStatDraft(mk('statlow', 199), 'easy').bestTierBeat.id, 'extreme');
   assert.equal(evaluateStatDraft(mk('statlow', 400), 'easy').bestTierBeat, null);
+});
+
+test('rankStatPick ranks every pick against that round\'s offered options, including ties', () => {
+  for (const mode of ['stathigh', 'statlow']) {
+    let draft = nextQuestion(mode, all, []);
+    const order = [3, 0, 5, 1, 4, 2];
+    for (let step = 0; step < 6; step++) {
+      draft = pickStatSlot(draft, order[step]);
+    }
+    for (let step = 0; step < 6; step++) {
+      const slot = order[step];
+      const info = rankStatPick(draft, slot);
+      assert.ok(info);
+      assert.equal(info.pickNumber, step + 1);
+      assert.equal(info.totalOptions, 6 - step);
+      assert.equal(info.ranked.length, 6 - step);
+      assert.equal(info.chosen.slotIndex, slot);
+      assert.equal(info.chosen.isChosen, true);
+      assert.ok(info.rank >= 1 && info.rank <= 6 - step);
+      assert.ok(info.diffFromBest >= 0);
+      // Sorted in the right direction for the mode.
+      for (let i = 1; i < info.ranked.length; i++) {
+        if (mode === 'stathigh') assert.ok(info.ranked[i - 1].value >= info.ranked[i].value);
+        else assert.ok(info.ranked[i - 1].value <= info.ranked[i].value);
+      }
+    }
+  }
+
+  // Competition ranking with ties: two tied for #1 -> next is #3.
+  const synthetic = {
+    mode: 'stathigh',
+    direction: 'high',
+    history: [{
+      pickNumber: 1,
+      chosenSlot: 2,
+      options: [
+        { slotIndex: 0, pokemon: byName('Mew'), value: 100 },
+        { slotIndex: 1, pokemon: byName('Arceus'), value: 120 },
+        { slotIndex: 2, pokemon: byName('Dragonite'), value: 100 },
+        { slotIndex: 3, pokemon: byName('Ditto'), value: 48 },
+      ],
+    }],
+  };
+  const rHigh = rankStatPick(synthetic, 2);
+  assert.deepEqual(rHigh.ranked.map((o) => o.rank), [1, 2, 2, 4]);
+  assert.equal(rHigh.rank, 2);
+  assert.equal(rHigh.diffFromBest, 20);
+
+  // Low mode reverses the ranking order and puts the lowest stat at #1.
+  const rLow = rankStatPick({ ...synthetic, mode: 'statlow', direction: 'low' }, 2);
+  assert.deepEqual(rLow.ranked.map((o) => o.rank), [1, 2, 2, 4]);
+  assert.equal(rLow.best.pokemon.name, 'Ditto');
+  assert.equal(rLow.rank, 2);
+  assert.equal(rLow.diffFromBest, 52);
 });
 
 /* ----------------------------------------------------------------- polish */

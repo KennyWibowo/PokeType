@@ -3,7 +3,7 @@ import { TYPES, VERDICT_LABEL, against, formatMultiplier, verdictOf } from './ty
 import { loadPokemon, loadMoves, loadLearnsets, spriteUrl, GENERATIONS } from './data.js';
 import {
   MODES, STAT_SLOTS, STAT_TIERS, isStatDraftMode,
-  nextQuestion, pickStatSlot, evaluateStatDraft, sameTypes, gradeGuess,
+  nextQuestion, pickStatSlot, evaluateStatDraft, rankStatPick, sameTypes, gradeGuess,
 } from './quiz.js';
 import { pokeball } from './balls.js';
 import { boostLabel, defensiveProfile, LEVEL, AVERAGE_ROLL } from './damage.js';
@@ -33,6 +33,7 @@ const state = {
   gens: readJSON(GENS_KEY, []),
   tier: readJSON(TIER_KEY, { stathigh: 'extreme', statlow: 'extreme' }),
   selection: [],
+  inspectedSlot: null,
 };
 
 // Elements built at render time. Kept here rather than looked up by id, so that
@@ -173,6 +174,7 @@ function renderGenFilter() {
 function showHome() {
   state.mode = null;
   state.question = null;
+  state.inspectedSlot = null;
   dom.home.hidden = false;
   dom.quiz.hidden = true;
   dom.back.hidden = true;
@@ -238,6 +240,7 @@ function ask() {
   state.question = nextQuestion(state.mode, state.all, state.gens);
   state.answered = false;
   state.selection = [];
+  state.inspectedSlot = null;
   dom.result.hidden = true;
   dom.next.innerHTML = 'Next <span class="key-hint">↵</span>';
   clear(dom.subject);
@@ -659,7 +662,8 @@ function renderStatDraft() {
   const finalRoll = q.picksMade === STAT_SLOTS.length - 1;
   const openSlotIndex = q.locked.findIndex((p) => !p);
   if (q.complete) {
-    dom.prompt.textContent = `All 6 base stats revealed — total ${evaluation.total} vs ${comparison} ${tier.bst}.`;
+    dom.prompt.innerHTML = `All 6 base stats revealed — total ${evaluation.total} vs ${comparison} ${tier.bst}.`
+      + '<span class="assumptions">tap any Pokémon below to see how your pick ranked against that round\'s options</span>';
   } else if (finalRoll) {
     const slot = STAT_SLOTS[openSlotIndex];
     const finalMon = q.offered[openSlotIndex];
@@ -677,16 +681,24 @@ function renderStatDraft() {
     const mon = q.offered[slot.index];
     const isLocked = Boolean(q.locked[slot.index]);
     const isFinal = !q.complete && finalRoll && !isLocked;
+    const isInspected = q.complete && state.inspectedSlot === slot.index;
+    const pickInfo = q.complete ? rankStatPick(q, slot.index) : null;
 
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'stat-slot';
-    if (q.complete) btn.classList.add('revealed');
-    else if (isLocked) btn.classList.add('locked');
-    else if (isFinal) btn.classList.add('final-slot');
+    if (q.complete) {
+      btn.classList.add('revealed');
+      if (isInspected) btn.classList.add('inspected');
+      btn.setAttribute('aria-pressed', String(isInspected));
+    } else if (isLocked) {
+      btn.classList.add('locked');
+    } else if (isFinal) {
+      btn.classList.add('final-slot');
+    }
     btn.dataset.slot = String(slot.index);
     btn.dataset.pokemon = String(mon.id);
-    btn.disabled = q.complete || isLocked;
+    btn.disabled = !q.complete && isLocked;
 
     const head = document.createElement('span');
     head.className = 'stat-slot-head';
@@ -698,7 +710,20 @@ function renderStatDraft() {
     statLabel.textContent = slot.label;
     head.append(key, statLabel);
 
-    if (!q.complete && isLocked) {
+    if (q.complete && pickInfo) {
+      const tag = document.createElement('span');
+      if (pickInfo.totalOptions === 1) {
+        tag.className = 'stat-tag tag-locked';
+        tag.textContent = 'Final';
+      } else {
+        const cls = pickInfo.rank === 1
+          ? 'tag-rank-best'
+          : pickInfo.rank === 2 && pickInfo.totalOptions > 2 ? 'tag-rank-mid' : 'tag-rank-low';
+        tag.className = `stat-tag ${cls}`;
+        tag.textContent = `#${pickInfo.rank}/${pickInfo.totalOptions}`;
+      }
+      head.append(tag);
+    } else if (!q.complete && isLocked) {
       const tag = document.createElement('span');
       tag.className = 'stat-tag tag-locked';
       tag.textContent = 'Locked';
@@ -749,9 +774,17 @@ function renderStatDraft() {
     }
 
     btn.append(head, sprite, name, footer);
-    btn.addEventListener('click', () => chooseStatSlot(slot.index));
+    btn.addEventListener('click', () => {
+      if (q.complete) inspectStatSlot(slot.index);
+      else chooseStatSlot(slot.index);
+    });
     dom.answers.append(btn);
   });
+
+  if (q.complete && state.inspectedSlot !== null) {
+    const panel = renderPickReview(q, state.inspectedSlot);
+    if (panel) dom.answers.append(panel);
+  }
 
   if (finalRoll && !q.complete) {
     live.reveal = document.createElement('button');
@@ -761,6 +794,124 @@ function renderStatDraft() {
     live.reveal.addEventListener('click', () => chooseStatSlot(openSlotIndex));
     dom.answers.append(live.reveal);
   }
+}
+
+function inspectStatSlot(slotIndex) {
+  if (!state.question?.complete) return;
+  state.inspectedSlot = state.inspectedSlot === slotIndex ? null : slotIndex;
+  renderStatDraft();
+}
+
+function renderPickReview(q, slotIndex) {
+  const info = rankStatPick(q, slotIndex);
+  if (!info) return null;
+
+  const isHigh = q.direction === 'high';
+  const chosenSlot = STAT_SLOTS[slotIndex];
+  const bestSlot = STAT_SLOTS[info.best.slotIndex];
+  const tiedFirst = info.ranked.filter((r) => r.rank === 1).length > 1;
+
+  const panel = document.createElement('section');
+  panel.className = 'pick-review card';
+  panel.dataset.inspectedSlot = String(slotIndex);
+
+  const head = document.createElement('div');
+  head.className = 'pick-review-head';
+
+  const titleWrap = document.createElement('div');
+  titleWrap.className = 'pick-review-title-wrap';
+  const kicker = document.createElement('div');
+  kicker.className = 'pick-review-kicker';
+  kicker.textContent = `Pick ${info.pickNumber} of 6 · ${chosenSlot.label}`;
+
+  const verdict = document.createElement('p');
+  verdict.className = 'pick-review-verdict';
+  if (info.totalOptions === 1) {
+    verdict.textContent = `${info.chosen.pokemon.name} (${info.chosen.value}) was the only option remaining on the final roll.`;
+  } else if (info.rank === 1) {
+    verdict.classList.add('is-good');
+    verdict.textContent = tiedFirst
+      ? `Tied for best pick (#1 of ${info.totalOptions}) — ${info.chosen.pokemon.name} (${info.chosen.value}).`
+      : `Best pick (#1 of ${info.totalOptions}) — ${info.chosen.pokemon.name} (${info.chosen.value}).`;
+  } else {
+    const dirWord = isHigh ? 'higher' : 'lower';
+    verdict.textContent = `Ranked #${info.rank} of ${info.totalOptions} — ${info.best.pokemon.name}'s ${bestSlot.label} (${info.best.value}) was ${info.diffFromBest} ${dirWord}.`;
+  }
+  titleWrap.append(kicker, verdict);
+
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.className = 'pick-review-close';
+  closeBtn.setAttribute('aria-label', 'Close pick breakdown');
+  closeBtn.textContent = '×';
+  closeBtn.addEventListener('click', () => {
+    state.inspectedSlot = null;
+    renderStatDraft();
+  });
+
+  head.append(titleWrap, closeBtn);
+  panel.append(head);
+
+  const list = document.createElement('div');
+  list.className = 'pick-review-list';
+  for (const opt of info.ranked) {
+    const optSlot = STAT_SLOTS[opt.slotIndex];
+    const row = document.createElement('div');
+    row.className = 'pick-option';
+    if (opt.isChosen) row.classList.add('is-chosen');
+    else if (opt.rank === 1 && info.totalOptions > 1) row.classList.add('is-best');
+
+    const rankEl = document.createElement('span');
+    rankEl.className = 'pick-rank';
+    rankEl.textContent = `#${opt.rank}`;
+
+    const sprite = document.createElement('img');
+    sprite.src = spriteUrl(opt.pokemon.id);
+    sprite.alt = '';
+    sprite.width = 48;
+    sprite.height = 48;
+
+    const main = document.createElement('div');
+    main.className = 'pick-option-main';
+    const topLine = document.createElement('div');
+    topLine.className = 'pick-option-name-row';
+    const nameEl = document.createElement('strong');
+    nameEl.textContent = opt.pokemon.name;
+    topLine.append(nameEl);
+    if (opt.isChosen) {
+      const badge = document.createElement('span');
+      badge.className = 'stat-tag tag-chosen';
+      badge.textContent = 'Your pick';
+      topLine.append(badge);
+    } else if (opt.rank === 1 && info.totalOptions > 1) {
+      const badge = document.createElement('span');
+      badge.className = 'stat-tag tag-rank-best';
+      badge.textContent = 'Best';
+      topLine.append(badge);
+    }
+    const statSub = document.createElement('span');
+    statSub.className = 'pick-option-stat';
+    statSub.textContent = optSlot.label;
+    main.append(topLine, statSub);
+
+    const valWrap = document.createElement('div');
+    valWrap.className = `pick-option-val ${statQuality(opt.value, q.direction)}`;
+    const valNum = document.createElement('strong');
+    valNum.textContent = String(opt.value);
+    const bar = document.createElement('span');
+    bar.className = 'stat-bar';
+    const fill = document.createElement('span');
+    fill.className = 'stat-bar-fill';
+    fill.style.width = `${Math.min(100, Math.round((opt.value / 180) * 100))}%`;
+    bar.append(fill);
+    valWrap.append(valNum, bar);
+
+    row.append(rankEl, sprite, main, valWrap);
+    list.append(row);
+  }
+
+  panel.append(list);
+  return panel;
 }
 
 function chooseStatSlot(slotIndex) {
@@ -920,7 +1071,13 @@ document.addEventListener('keydown', (event) => {
     showHome();
     return;
   }
-  if (state.answered) return;
+  if (state.answered) {
+    if (isStatDraftMode(state.question?.mode)) {
+      const slot = Number(event.key) - 1;
+      if (slot >= 0 && slot < STAT_SLOTS.length) inspectStatSlot(slot);
+    }
+    return;
+  }
   if (state.question.mode === 'master') {
     if (event.key === 'Enter') {
       event.preventDefault();

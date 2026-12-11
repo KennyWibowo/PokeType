@@ -339,6 +339,7 @@ function statDraftQuestion(mode, gens) {
     gens: gens ? gens.slice() : [],
     locked,
     offered: rollOpenSlots(pool(gens), locked),
+    history: [],
     picksMade: 0,
     complete: false,
     total: null,
@@ -351,6 +352,21 @@ export function pickStatSlot(draft, slotIndex) {
   if (slotIndex < 0 || slotIndex >= STAT_SLOTS.length) return draft;
   if (draft.locked[slotIndex]) return draft;
 
+  // Record every open option offered on this turn so the post-reveal screen
+  // can rank the player's choice against what else they could have picked.
+  const options = [];
+  for (let i = 0; i < STAT_SLOTS.length; i++) {
+    if (!draft.locked[i]) {
+      const pokemon = draft.offered[i];
+      options.push({ slotIndex: i, pokemon, value: pokemon.stats[i] });
+    }
+  }
+  const history = [...(draft.history || []), {
+    pickNumber: draft.picksMade + 1,
+    chosenSlot: slotIndex,
+    options,
+  }];
+
   const locked = draft.locked.slice();
   locked[slotIndex] = draft.offered[slotIndex];
   const picksMade = draft.picksMade + 1;
@@ -360,7 +376,51 @@ export function pickStatSlot(draft, slotIndex) {
     ? locked.reduce((sum, p, i) => sum + p.stats[i], 0)
     : null;
 
-  return { ...draft, locked, offered, picksMade, complete, total };
+  return { ...draft, locked, offered, history, picksMade, complete, total };
+}
+
+/**
+ * Ranks the choice made for `slotIndex` against all open options offered on
+ * that turn. Ties share the better rank (standard competition ranking).
+ */
+export function rankStatPick(draft, slotIndex) {
+  const entry = draft.history?.find((h) => h.chosenSlot === slotIndex);
+  if (!entry) return null;
+
+  const isHigh = draft.direction === 'high';
+  const sorted = entry.options.slice().sort((a, b) => {
+    const diff = isHigh ? b.value - a.value : a.value - b.value;
+    if (diff !== 0) return diff;
+    if (a.slotIndex === slotIndex) return -1;
+    if (b.slotIndex === slotIndex) return 1;
+    return a.slotIndex - b.slotIndex;
+  });
+
+  const ranked = sorted.map((opt, idx) => ({
+    ...opt,
+    isChosen: opt.slotIndex === slotIndex,
+    rank: idx + 1,
+  }));
+  for (let i = 1; i < ranked.length; i++) {
+    if (ranked[i].value === ranked[i - 1].value) {
+      ranked[i].rank = ranked[i - 1].rank;
+    }
+  }
+
+  const chosen = ranked.find((r) => r.isChosen);
+  const best = ranked[0];
+  const diffFromBest = isHigh ? best.value - chosen.value : chosen.value - best.value;
+
+  return {
+    pickNumber: entry.pickNumber,
+    chosenSlot: slotIndex,
+    totalOptions: ranked.length,
+    rank: chosen.rank,
+    diffFromBest,
+    chosen,
+    best,
+    ranked,
+  };
 }
 
 /** Grades a finished draft against the selected tier (strict > or <). */
