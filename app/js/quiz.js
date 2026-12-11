@@ -43,6 +43,16 @@ export const MODES = {
     name: 'Which Pokémon is it?',
     blurb: 'A whole defensive spread — weaknesses, resistances, immunities, abilities included.',
   },
+  stathigh: {
+    title: 'Stat High', ball: 'luxury', answers: 'statdraft', needs: [], group: 'stats',
+    name: 'Beat Arceus',
+    blurb: 'Draft six hidden base stats from random rolls to outscore Blastoise up to Arceus.',
+  },
+  statlow: {
+    title: 'Stat Low', ball: 'dive', answers: 'statdraft', needs: [], group: 'stats',
+    name: 'Under Magikarp',
+    blurb: 'Draft six hidden base stats from random rolls to stay below Pikachu down to Magikarp.',
+  },
 };
 
 // Every multiplier a single defending type can produce, and every one a pair
@@ -270,6 +280,104 @@ function dexidQuestion(gens) {
   };
 }
 
+/* -------------------------------------------------------------- stat draft */
+
+export const STAT_SLOTS = [
+  { index: 0, key: 'hp',  short: 'HP',      label: 'HP' },
+  { index: 1, key: 'atk', short: 'Atk',     label: 'Attack' },
+  { index: 2, key: 'def', short: 'Def',     label: 'Defense' },
+  { index: 3, key: 'spa', short: 'Sp. Atk', label: 'Sp. Atk' },
+  { index: 4, key: 'spd', short: 'Sp. Def', label: 'Sp. Def' },
+  { index: 5, key: 'spe', short: 'Spe',     label: 'Speed' },
+];
+
+// Difficulty tiers ordered easiest to hardest. Each target is a real species in
+// pokemon.json; tests verify the ids and BSTs stay in sync with the dataset.
+export const STAT_TIERS = {
+  stathigh: [
+    { id: 'easy',    label: 'Easy',    pokemonId: 9,   name: 'Blastoise', bst: 530 },
+    { id: 'medium',  label: 'Medium',  pokemonId: 149, name: 'Dragonite', bst: 600 },
+    { id: 'hard',    label: 'Hard',    pokemonId: 150, name: 'Mewtwo',    bst: 680 },
+    { id: 'extreme', label: 'Extreme', pokemonId: 493, name: 'Arceus',    bst: 720 },
+  ],
+  statlow: [
+    { id: 'easy',    label: 'Easy',    pokemonId: 25,  name: 'Pikachu',   bst: 320 },
+    { id: 'medium',  label: 'Medium',  pokemonId: 132, name: 'Ditto',     bst: 288 },
+    { id: 'hard',    label: 'Hard',    pokemonId: 399, name: 'Bidoof',    bst: 250 },
+    { id: 'extreme', label: 'Extreme', pokemonId: 129, name: 'Magikarp',  bst: 200 },
+  ],
+};
+
+export function isStatDraftMode(mode) {
+  return mode === 'stathigh' || mode === 'statlow';
+}
+
+/**
+ * Draws one unique Pokémon for every unlocked slot, excluding anything already
+ * locked in, so no species appears twice on screen or in the finished team.
+ */
+function rollOpenSlots(candidates, locked) {
+  const taken = new Set(locked.filter(Boolean).map((p) => p.id));
+  const available = candidates.filter((p) => !taken.has(p.id));
+  const openCount = locked.filter((p) => !p).length;
+  const copy = available.slice();
+  const drawn = [];
+  for (let i = 0; i < openCount; i++) {
+    const j = i + Math.floor(Math.random() * (copy.length - i));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+    drawn.push(copy[i]);
+  }
+  let cursor = 0;
+  return locked.map((p) => (p || drawn[cursor++]));
+}
+
+function statDraftQuestion(mode, gens) {
+  const locked = Array(STAT_SLOTS.length).fill(null);
+  return {
+    mode,
+    direction: mode === 'stathigh' ? 'high' : 'low',
+    gens: gens ? gens.slice() : [],
+    locked,
+    offered: rollOpenSlots(pool(gens), locked),
+    picksMade: 0,
+    complete: false,
+    total: null,
+  };
+}
+
+/** Locks the offered Pokémon for `slotIndex` and rerolls all open slots. */
+export function pickStatSlot(draft, slotIndex) {
+  if (draft.complete) return draft;
+  if (slotIndex < 0 || slotIndex >= STAT_SLOTS.length) return draft;
+  if (draft.locked[slotIndex]) return draft;
+
+  const locked = draft.locked.slice();
+  locked[slotIndex] = draft.offered[slotIndex];
+  const picksMade = draft.picksMade + 1;
+  const complete = picksMade === STAT_SLOTS.length;
+  const offered = complete ? locked.slice() : rollOpenSlots(pool(draft.gens), locked);
+  const total = complete
+    ? locked.reduce((sum, p, i) => sum + p.stats[i], 0)
+    : null;
+
+  return { ...draft, locked, offered, picksMade, complete, total };
+}
+
+/** Grades a finished draft against the selected tier (strict > or <). */
+export function evaluateStatDraft(draft, tierId) {
+  const tiers = STAT_TIERS[draft.mode];
+  const tier = tiers.find((t) => t.id === tierId) || tiers[tiers.length - 1];
+  const total = draft.total ?? draft.locked.reduce((sum, p, i) => sum + p.stats[i], 0);
+  const beats = (bst) => (draft.direction === 'high' ? total > bst : total < bst);
+  const won = beats(tier.bst);
+  let bestTierBeat = null;
+  for (const t of tiers) {
+    if (beats(t.bst)) bestTierBeat = t;
+  }
+  const margin = draft.direction === 'high' ? total - tier.bst : tier.bst - total;
+  return { total, tier, won, margin, bestTierBeat };
+}
+
 /* --------------------------------------------------------------- questions */
 
 /**
@@ -286,6 +394,9 @@ export function nextQuestion(mode, all, gens) {
   }
   if (mode === 'dexid') {
     return dexidQuestion(gens);
+  }
+  if (isStatDraftMode(mode)) {
+    return statDraftQuestion(mode, gens);
   }
 
   let pokemon = null;

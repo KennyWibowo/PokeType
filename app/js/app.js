@@ -1,17 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { TYPES, VERDICT_LABEL, against, formatMultiplier, verdictOf } from './types.js';
 import { loadPokemon, loadMoves, loadLearnsets, spriteUrl, GENERATIONS } from './data.js';
-import { MODES, nextQuestion, sameTypes, gradeGuess } from './quiz.js';
+import {
+  MODES, STAT_SLOTS, STAT_TIERS, isStatDraftMode,
+  nextQuestion, pickStatSlot, evaluateStatDraft, sameTypes, gradeGuess,
+} from './quiz.js';
 import { pokeball } from './balls.js';
 import { boostLabel, defensiveProfile, LEVEL, AVERAGE_ROLL } from './damage.js';
 
 const BEST_KEY = 'poketype.best';
 const GENS_KEY = 'poketype.gens';
+const TIER_KEY = 'poketype.tier';
 
 const el = (id) => document.getElementById(id);
 const dom = {
   home: el('home'), quiz: el('quiz'), back: el('back'),
-  modesEffect: el('modes-effect'), modesTyping: el('modes-typing'),
+  modesEffect: el('modes-effect'), modesTyping: el('modes-typing'), modesStats: el('modes-stats'),
   modeBanner: el('mode-banner'),
   streak: el('streak'), streakCurrent: el('streak-current'), streakBest: el('streak-best'),
   genFilter: el('gen-filter'), subject: el('subject'), prompt: el('prompt'),
@@ -27,6 +31,7 @@ const state = {
   streak: 0,
   best: readJSON(BEST_KEY, {}),
   gens: readJSON(GENS_KEY, []),
+  tier: readJSON(TIER_KEY, { stathigh: 'extreme', statlow: 'extreme' }),
   selection: [],
 };
 
@@ -113,6 +118,7 @@ function pokemonFigure(pokemon, { size = '', notes = [] } = {}) {
 function renderModeCards() {
   clear(dom.modesEffect);
   clear(dom.modesTyping);
+  clear(dom.modesStats);
   for (const [key, mode] of Object.entries(MODES)) {
     const card = document.createElement('button');
     card.className = 'mode-card';
@@ -137,7 +143,10 @@ function renderModeCards() {
 
     card.append(head, name, blurb);
     card.addEventListener('click', () => startMode(key));
-    (mode.group === 'typing' ? dom.modesTyping : dom.modesEffect).append(card);
+    const grid = mode.group === 'typing'
+      ? dom.modesTyping
+      : mode.group === 'stats' ? dom.modesStats : dom.modesEffect;
+    grid.append(card);
   }
 }
 
@@ -174,8 +183,7 @@ function showHome() {
 /* -------------------------------------------------------------------- quiz */
 
 async function startMode(mode) {
-  const card = dom.modesEffect.querySelector(`[data-mode="${mode}"]`)
-    || dom.modesTyping.querySelector(`[data-mode="${mode}"]`);
+  const card = document.querySelector(`.mode-card[data-mode="${mode}"]`);
   const needs = MODES[mode].needs;
   if (needs.length) {
     card.classList.add('loading');
@@ -209,8 +217,18 @@ async function startMode(mode) {
   ask();
 }
 
+function activeTierId(mode = state.mode) {
+  const tiers = STAT_TIERS[mode];
+  const saved = state.tier?.[mode];
+  return tiers?.some((t) => t.id === saved) ? saved : 'extreme';
+}
+
+function bestKey() {
+  return isStatDraftMode(state.mode) ? `${state.mode}:${activeTierId()}` : state.mode;
+}
+
 function renderStreak() {
-  const best = state.best[state.mode] || 0;
+  const best = state.best[bestKey()] || 0;
   dom.streakCurrent.textContent = String(state.streak);
   dom.streakBest.textContent = String(best);
   dom.streak.classList.toggle('hot', state.streak >= 5);
@@ -221,6 +239,7 @@ function ask() {
   state.answered = false;
   state.selection = [];
   dom.result.hidden = true;
+  dom.next.innerHTML = 'Next <span class="key-hint">↵</span>';
   clear(dom.subject);
   clear(dom.defender);
   dom.defender.className = 'defender';   // Dex ID swaps it for a spread
@@ -228,6 +247,7 @@ function ask() {
   const q = state.question;
   if (q.mode === 'master') return askMaster(q);
   if (q.mode === 'dexid') return askDexid(q);
+  if (isStatDraftMode(q.mode)) return askStatDraft(q);
 
   if (q.pokemon) dom.subject.append(pokemonFigure(q.pokemon));
 
@@ -543,13 +563,266 @@ function answerPokemon(chosen) {
   { headline: `${q.pokemon.name} — ${typing}` });
 }
 
+/* -------------------------------------------------------------- stat draft */
+
+function statQuality(value, direction) {
+  if (direction === 'high') {
+    if (value >= 100) return 'stat-good';
+    if (value >= 70) return 'stat-mid';
+    return 'stat-bad';
+  }
+  if (value <= 45) return 'stat-good';
+  if (value <= 70) return 'stat-mid';
+  return 'stat-bad';
+}
+
+function askStatDraft() {
+  dom.next.innerHTML = 'Play again <span class="key-hint">↵</span>';
+  renderStatDraft();
+}
+
+function selectStatTier(tierId) {
+  if (activeTierId() === tierId) return;
+  state.tier[state.mode] = tierId;
+  writeJSON(TIER_KEY, state.tier);
+  state.streak = 0;
+  renderStreak();
+  if (state.answered) {
+    ask();
+  } else {
+    renderStatDraft();
+  }
+}
+
+function renderStatDraft() {
+  const q = state.question;
+  const tiers = STAT_TIERS[q.mode];
+  const tierId = activeTierId(q.mode);
+  const tier = tiers.find((t) => t.id === tierId) || tiers[tiers.length - 1];
+  const isHigh = q.direction === 'high';
+  const comparison = isHigh ? '>' : '<';
+  const evaluation = q.complete ? evaluateStatDraft(q, tier.id) : null;
+
+  clear(dom.subject);
+
+  // 4-tier selector pills inside the mode.
+  const picker = document.createElement('div');
+  picker.className = 'tier-picker';
+  for (const t of tiers) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `tier-btn${t.id === tier.id ? ' on' : ''}`;
+    btn.dataset.tier = t.id;
+    btn.setAttribute('aria-pressed', String(t.id === tier.id));
+    btn.innerHTML = `<strong>${t.label}</strong><span>${t.name} · ${t.bst}</span>`;
+    btn.addEventListener('click', () => selectStatTier(t.id));
+    picker.append(btn);
+  }
+  dom.subject.append(picker);
+
+  // Target Pokémon banner: sprite, goal, and progress/revealed total.
+  const target = document.createElement('div');
+  target.className = 'draft-target';
+
+  const img = document.createElement('img');
+  img.src = spriteUrl(tier.pokemonId);
+  img.alt = tier.name;
+  img.width = 96;
+  img.height = 96;
+
+  const info = document.createElement('div');
+  info.className = 'draft-target-info';
+  const goal = document.createElement('div');
+  goal.className = 'draft-goal';
+  goal.innerHTML = isHigh
+    ? `Beat <strong>${tier.name}</strong>`
+    : `Stay below <strong>${tier.name}</strong>`;
+  const meta = document.createElement('div');
+  meta.className = 'draft-meta';
+  const goalChip = document.createElement('span');
+  goalChip.className = 'pokemon-note';
+  goalChip.textContent = `Target ${comparison} ${tier.bst} BST`;
+  const progressChip = document.createElement('span');
+  if (evaluation) {
+    progressChip.className = `pokemon-note draft-total ${evaluation.won ? 'is-good' : 'is-bad'}`;
+    progressChip.textContent = `Team total ${evaluation.total}`;
+  } else {
+    progressChip.className = 'pokemon-note';
+    progressChip.textContent = `${q.picksMade} / 6 locked`;
+  }
+  meta.append(goalChip, progressChip);
+  info.append(goal, meta);
+  target.append(img, info);
+  dom.subject.append(target);
+
+  // Round prompt (never reveals any stat until all 6 are locked).
+  const finalRoll = q.picksMade === STAT_SLOTS.length - 1;
+  const openSlotIndex = q.locked.findIndex((p) => !p);
+  if (q.complete) {
+    dom.prompt.textContent = `All 6 base stats revealed — total ${evaluation.total} vs ${comparison} ${tier.bst}.`;
+  } else if (finalRoll) {
+    const slot = STAT_SLOTS[openSlotIndex];
+    const finalMon = q.offered[openSlotIndex];
+    dom.prompt.innerHTML = `Final slot (<strong>${slot.label}</strong>) — lock in <strong>${finalMon.name}</strong> to reveal all 6 stats.`;
+  } else {
+    const goalWord = isHigh ? 'highest' : 'lowest';
+    dom.prompt.innerHTML = `Pick ${q.picksMade + 1} of 6 — choose the <strong>${goalWord}</strong> base stat.`
+      + '<span class="assumptions">remaining slots reroll after each pick · stats stay hidden until all 6 are locked</span>';
+  }
+
+  // Six stat slot cards.
+  clear(dom.answers);
+  dom.answers.className = 'answers stat-grid';
+  STAT_SLOTS.forEach((slot) => {
+    const mon = q.offered[slot.index];
+    const isLocked = Boolean(q.locked[slot.index]);
+    const isFinal = !q.complete && finalRoll && !isLocked;
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'stat-slot';
+    if (q.complete) btn.classList.add('revealed');
+    else if (isLocked) btn.classList.add('locked');
+    else if (isFinal) btn.classList.add('final-slot');
+    btn.dataset.slot = String(slot.index);
+    btn.dataset.pokemon = String(mon.id);
+    btn.disabled = q.complete || isLocked;
+
+    const head = document.createElement('span');
+    head.className = 'stat-slot-head';
+    const key = document.createElement('span');
+    key.className = 'key-hint';
+    key.textContent = String(slot.index + 1);
+    const statLabel = document.createElement('span');
+    statLabel.className = 'stat-slot-label';
+    statLabel.textContent = slot.label;
+    head.append(key, statLabel);
+
+    if (!q.complete && isLocked) {
+      const tag = document.createElement('span');
+      tag.className = 'stat-tag tag-locked';
+      tag.textContent = 'Locked';
+      head.append(tag);
+    } else if (isFinal) {
+      const tag = document.createElement('span');
+      tag.className = 'stat-tag tag-final';
+      tag.textContent = 'Final';
+      head.append(tag);
+    }
+
+    const sprite = document.createElement('img');
+    sprite.src = spriteUrl(mon.id);
+    sprite.alt = '';
+    sprite.width = 96;
+    sprite.height = 96;
+
+    const name = document.createElement('span');
+    name.className = 'option-name';
+    name.textContent = mon.name;
+
+    const footer = document.createElement('span');
+    footer.className = 'stat-slot-value';
+    if (q.complete) {
+      const val = mon.stats[slot.index];
+      const qual = statQuality(val, q.direction);
+      const pct = Math.min(100, Math.round((val / 180) * 100));
+      footer.classList.add(qual);
+      const num = document.createElement('strong');
+      num.className = 'stat-num';
+      num.textContent = String(val);
+      const bar = document.createElement('span');
+      bar.className = 'stat-bar';
+      const fill = document.createElement('span');
+      fill.className = 'stat-bar-fill';
+      fill.style.width = `${pct}%`;
+      bar.append(fill);
+      footer.append(num, bar);
+    } else if (isLocked) {
+      footer.classList.add('stat-hidden');
+      footer.textContent = '???';
+    } else if (isFinal) {
+      footer.classList.add('stat-cue');
+      footer.textContent = 'Lock & reveal';
+    } else {
+      footer.classList.add('stat-cue');
+      footer.textContent = `Pick ${slot.short}`;
+    }
+
+    btn.append(head, sprite, name, footer);
+    btn.addEventListener('click', () => chooseStatSlot(slot.index));
+    dom.answers.append(btn);
+  });
+
+  if (finalRoll && !q.complete) {
+    live.reveal = document.createElement('button');
+    live.reveal.type = 'button';
+    live.reveal.className = 'primary-btn reveal-btn';
+    live.reveal.innerHTML = 'Lock in &amp; Reveal <span class="key-hint">↵</span>';
+    live.reveal.addEventListener('click', () => chooseStatSlot(openSlotIndex));
+    dom.answers.append(live.reveal);
+  }
+}
+
+function chooseStatSlot(slotIndex) {
+  if (state.answered) return;
+  const before = state.question;
+  if (!before || before.complete || before.locked[slotIndex]) return;
+
+  const next = pickStatSlot(before, slotIndex);
+  state.question = next;
+
+  if (!next.complete) {
+    renderStatDraft();
+    return;
+  }
+
+  const tierId = activeTierId(next.mode);
+  const res = evaluateStatDraft(next, tierId);
+  scoreAnswer(res.won);
+  renderStatDraft();
+
+  const { total, tier, won, margin, bestTierBeat } = res;
+  const isHigh = next.direction === 'high';
+  let headline;
+  if (won) {
+    headline = isHigh
+      ? `Victory — ${total} beats ${tier.name} (${tier.bst})`
+      : `Victory — ${total} stays under ${tier.name} (${tier.bst})`;
+  } else if (margin === 0) {
+    const needed = isHigh ? tier.bst + 1 : tier.bst - 1;
+    headline = `Tied ${tier.name} (${tier.bst}) — needed ${needed}`;
+  } else {
+    headline = isHigh
+      ? `Short by ${Math.abs(margin)} — ${total} vs ${tier.name} (${tier.bst})`
+      : `Over by ${Math.abs(margin)} — ${total} vs ${tier.name} (${tier.bst})`;
+  }
+
+  const parts = STAT_SLOTS.map((s) => `${s.short} ${next.locked[s.index].stats[s.index]}`);
+  const tiers = STAT_TIERS[next.mode];
+  const currentIdx = tiers.findIndex((t) => t.id === tier.id);
+  const bestIdx = bestTierBeat ? tiers.findIndex((t) => t.id === bestTierBeat.id) : -1;
+  let extra = '';
+  if (bestTierBeat && bestIdx > currentIdx) {
+    extra = isHigh
+      ? ` · Also beats ${bestTierBeat.name} (${bestTierBeat.bst})!`
+      : ` · Also stays under ${bestTierBeat.name} (${bestTierBeat.bst})!`;
+  } else if (!won && bestTierBeat) {
+    extra = isHigh
+      ? ` · Still beats ${bestTierBeat.name} (${bestTierBeat.bst}).`
+      : ` · Still stays under ${bestTierBeat.name} (${bestTierBeat.bst}).`;
+  }
+
+  showResult(won, `${parts.join(' + ')} = ${total}${extra}`, { headline });
+}
+
 /* ----------------------------------------------------------------- scoring */
 
 function scoreAnswer(correct) {
   state.answered = true;
   state.streak = correct ? state.streak + 1 : 0;
-  if (state.streak > (state.best[state.mode] || 0)) {
-    state.best[state.mode] = state.streak;
+  const key = bestKey();
+  if (state.streak > (state.best[key] || 0)) {
+    state.best[key] = state.streak;
     writeJSON(BEST_KEY, state.best);
   }
   renderStreak();
@@ -622,7 +895,8 @@ function effectivenessDetail(q) {
 function showResult(correct, detail, { headline, sub = '' }) {
   dom.result.classList.toggle('is-correct', correct);
   dom.result.classList.toggle('is-wrong', !correct);
-  dom.resultHeadline.textContent = state.question.mode === 'master'
+  const rawHeadline = state.question.mode === 'master' || isStatDraftMode(state.question.mode);
+  dom.resultHeadline.textContent = rawHeadline
     ? headline
     : `${correct ? 'Correct' : 'Not quite'} — ${headline}`;
   dom.resultDetail.textContent = sub ? `${sub} · ${detail}` : detail;
@@ -652,6 +926,17 @@ document.addEventListener('keydown', (event) => {
       event.preventDefault();
       answerSlider();
     }
+    return;
+  }
+  if (isStatDraftMode(state.question.mode)) {
+    if ((event.key === 'Enter' || event.key === ' ') && state.question.picksMade === STAT_SLOTS.length - 1) {
+      event.preventDefault();
+      const openIdx = state.question.locked.findIndex((p) => !p);
+      if (openIdx >= 0) chooseStatSlot(openIdx);
+      return;
+    }
+    const slot = Number(event.key) - 1;
+    if (slot >= 0 && slot < STAT_SLOTS.length) chooseStatSlot(slot);
     return;
   }
   if (state.question.mode === 'dexid') {

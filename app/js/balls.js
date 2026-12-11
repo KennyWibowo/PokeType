@@ -76,6 +76,29 @@ const BALLS = {
     band: '#e0352c',
     accents: '',
   },
+  luxury: {
+    label: 'Luxury Ball',
+    top: '#252730',
+    bottom: '#252730',
+    band: '#f0c43c',
+    // Red trim flanking the gold equator and the signature crimson-and-gold ring.
+    accents: `<g>
+        <circle cx="32" cy="13.5" r="9" fill="none" stroke="#f0c43c" stroke-width="2.5"/>
+        <circle cx="32" cy="13.5" r="4.5" fill="#d93b3b"/>
+        <rect x="0" y="25" width="64" height="3.5" fill="#d93b3b"/>
+        <rect x="0" y="35.5" width="64" height="3.5" fill="#d93b3b"/>
+      </g>`,
+  },
+  dive: {
+    label: 'Dive Ball',
+    top: '#2889d6',
+    bottom: '#f4f6fb',
+    // Layered aqua waves above the equator, like the item sprite.
+    accents: `<g>
+        <path d="M0 18 Q16 11 32 18 T64 18 V32 H0 Z" fill="#6fd3f5"/>
+        <path d="M0 24 Q16 19 32 24 T64 24 V32 H0 Z" fill="#c9f1ff"/>
+      </g>`,
+  },
 };
 
 // clipPath ids must be unique per document, and a page shows several balls.

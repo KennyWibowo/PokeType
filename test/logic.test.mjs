@@ -27,6 +27,7 @@ const { loadPokemon, loadMoves, loadLearnsets, pool, movePool, pickFresh, learns
 const {
   nextQuestion, sameTypes, gradeGuess, MODES, DEXID_OPTIONS,
   DUAL_TYPE_MULTIPLIERS, SINGLE_TYPE_MULTIPLIERS,
+  STAT_SLOTS, STAT_TIERS, isStatDraftMode, pickStatSlot, evaluateStatDraft,
 } = await import('../app/js/quiz.js');
 const {
   calculate, statAt, boostMultiplier, LEVEL,
@@ -165,6 +166,14 @@ test('every mode produces a self-consistent question', () => {
         assert.notEqual(q.attacker.id, q.defender.id);
         assert.equal(q.answer, Math.round(q.result.percent));
         assert.ok(q.answer >= 0 && q.answer <= 100, `answer out of range: ${q.answer}`);
+        continue;
+      }
+      if (isStatDraftMode(mode)) {
+        assert.equal(q.offered.length, STAT_SLOTS.length);
+        assert.equal(new Set(q.offered.map((p) => p.id)).size, STAT_SLOTS.length, 'duplicate Pokemon in initial draw');
+        assert.equal(q.picksMade, 0);
+        assert.equal(q.complete, false);
+        assert.equal(q.total, null);
         continue;
       }
       assert.ok(TYPES.includes(q.attacker), `${mode}: bad attacker`);
@@ -590,6 +599,90 @@ test('grading is by distance, and the streak needs 10 points or better', () => {
   assert.equal(gradeGuess(30, 50).correct, false);
   assert.equal(gradeGuess(60, 50).delta, 10);
   assert.equal(gradeGuess(61, 50).correct, false);
+});
+
+/* ----------------------------------------------------------------- polish */
+
+/* -------------------------------------------------------------- stat draft */
+
+test('stat draft tiers match real Pokemon and BSTs in the dataset', () => {
+  for (const mode of ['stathigh', 'statlow']) {
+    const tiers = STAT_TIERS[mode];
+    assert.equal(tiers.length, 4);
+    for (const t of tiers) {
+      const p = all.find((x) => x.id === t.pokemonId);
+      assert.ok(p, `${mode} tier ${t.id} references missing #${t.pokemonId}`);
+      assert.equal(p.name, t.name);
+      const actualBst = p.stats.reduce((a, b) => a + b, 0);
+      assert.equal(actualBst, t.bst, `${t.name} BST mismatch`);
+    }
+  }
+  // High tiers strictly ascend; low tiers strictly descend.
+  for (let i = 1; i < 4; i++) {
+    assert.ok(STAT_TIERS.stathigh[i].bst > STAT_TIERS.stathigh[i - 1].bst);
+    assert.ok(STAT_TIERS.statlow[i].bst < STAT_TIERS.statlow[i - 1].bst);
+  }
+});
+
+test('stat draft keeps all 6 Pokemon unique, hides total until pick 6, and rerolls open slots', () => {
+  for (const mode of ['stathigh', 'statlow']) {
+    for (let run = 0; run < 100; run++) {
+      let draft = nextQuestion(mode, all, []);
+      const order = [2, 0, 5, 1, 4, 3];
+      for (let step = 0; step < 6; step++) {
+        const slot = order[step];
+        const chosen = draft.offered[slot];
+        draft = pickStatSlot(draft, slot);
+        assert.equal(draft.picksMade, step + 1);
+        assert.equal(draft.locked[slot].id, chosen.id);
+        assert.equal(new Set(draft.offered.map((p) => p.id)).size, 6, 'all 6 slots must be unique');
+        if (step < 5) {
+          assert.equal(draft.complete, false);
+          assert.equal(draft.total, null, 'total must stay hidden before pick 6');
+        } else {
+          assert.equal(draft.complete, true);
+          const expected = draft.locked.reduce((s, p, i) => s + p.stats[i], 0);
+          assert.equal(draft.total, expected);
+        }
+      }
+      // Picking again after completion or on an already-locked slot is a no-op.
+      assert.equal(pickStatSlot(draft, 0), draft);
+    }
+  }
+});
+
+test('stat draft respects the generation filter across every reroll', () => {
+  for (const mode of ['stathigh', 'statlow']) {
+    for (let run = 0; run < 40; run++) {
+      let draft = nextQuestion(mode, all, [1]);
+      for (let slot = 0; slot < 6; slot++) {
+        for (const p of draft.offered) assert.equal(p.gen, 1, `${p.name} is gen ${p.gen}`);
+        draft = pickStatSlot(draft, slot);
+      }
+    }
+  }
+});
+
+test('stat draft grading enforces strict > for high and strict < for low', () => {
+  const mk = (mode, total) => ({
+    mode,
+    direction: mode === 'stathigh' ? 'high' : 'low',
+    total,
+    locked: [],
+  });
+  // High: Arceus = 720 -> 720 loses (tie), 721 wins.
+  assert.equal(evaluateStatDraft(mk('stathigh', 720), 'extreme').won, false);
+  assert.equal(evaluateStatDraft(mk('stathigh', 720), 'extreme').margin, 0);
+  assert.equal(evaluateStatDraft(mk('stathigh', 721), 'extreme').won, true);
+  assert.equal(evaluateStatDraft(mk('stathigh', 721), 'easy').bestTierBeat.id, 'extreme');
+  assert.equal(evaluateStatDraft(mk('stathigh', 500), 'easy').bestTierBeat, null);
+
+  // Low: Magikarp = 200 -> 200 loses (tie), 199 wins.
+  assert.equal(evaluateStatDraft(mk('statlow', 200), 'extreme').won, false);
+  assert.equal(evaluateStatDraft(mk('statlow', 200), 'extreme').margin, 0);
+  assert.equal(evaluateStatDraft(mk('statlow', 199), 'extreme').won, true);
+  assert.equal(evaluateStatDraft(mk('statlow', 199), 'easy').bestTierBeat.id, 'extreme');
+  assert.equal(evaluateStatDraft(mk('statlow', 400), 'easy').bestTierBeat, null);
 });
 
 /* ----------------------------------------------------------------- polish */
