@@ -8,10 +8,10 @@ import {
 import {
   DAILY_GAMES, DAILY_EFFECTIVENESS_MODES,
   pstDateKey, dailyNumber, formatDailyDate, msUntilNextPstMidnight, formatCountdown,
-  normalizeGens, gensKey, formatGensLabel, parseGensParam, shareUrl,
+  normalizeGens, gensKey, formatGensLabel, parseGensParam,
   buildDailyEffectiveness, replayDailyStatDraft,
   statSlotQuality, scoreEffectivenessTurn, summarizeEffectiveness, summarizeStatDraft,
-  formatEffectivenessShare, formatStatDraftShare, formatCombinedDailyShare, clearedTiers,
+  formatEffectivenessShare, formatStatDraftShare, formatCombinedDailyShare,
 } from './daily.js';
 import { pokeball } from './balls.js';
 import { boostLabel, defensiveProfile, LEVEL, AVERAGE_ROLL } from './damage.js';
@@ -384,20 +384,15 @@ function renderDailyCards() {
           const s = summarizeStatDraft(draft);
           card.classList.add('is-done');
           status.className = 'daily-status status-done';
-          status.textContent = `${s.total} BST`;
+          status.textContent = s.bestTierBeat
+            ? `${s.total} · ${s.bestTierBeat.name}`
+            : `${s.total} BST`;
           foot = document.createElement('span');
           foot.className = 'daily-card-foot';
-          foot.append(pipRow(s.qualities));
+          foot.append(pipRow(s.pickGrades.map((p) => p.tier)));
           const outcome = document.createElement('span');
-          outcome.className = `daily-card-outcome${s.won ? ' is-good' : ''}`;
-          if (s.won) {
-            outcome.textContent = game.id === 'stathigh' ? 'Beat Arceus! · view & share' : 'Under Magikarp! · view & share';
-          } else if (s.bestTierBeat) {
-            const verb = game.id === 'stathigh' ? 'Beat' : 'Under';
-            outcome.textContent = `${verb} ${s.bestTierBeat.name} · view & share`;
-          } else {
-            outcome.textContent = 'Completed · view & share';
-          }
+          outcome.className = `daily-card-outcome${s.clearedCount > 0 ? ' is-good' : ''}`;
+          outcome.textContent = `${s.clearedCount}/${s.totalTiers} bosses · ${s.optimalPicks}/${s.choiceCount} optimal`;
           foot.append(outcome);
         } else {
           card.classList.add('is-progress');
@@ -599,7 +594,7 @@ async function ensureDatasets(needs, card) {
 async function startDailyGame(gameId) {
   const game = DAILY_GAMES[gameId];
   if (!game) return;
-  const card = document.querySelector(`.daily-card[data-daily="${gameId}"]`);
+  const card = document.querySelector(`[data-daily="${gameId}"]`);
   const ok = await ensureDatasets(game.needs, card);
   if (!ok) return;
 
@@ -636,9 +631,10 @@ async function startDailyGame(gameId) {
     return;
   }
 
-  // Daily Beat Arceus or Under Magikarp.
+  // Daily High Roll or Low Roll (one shared board per day & pool, graded across all 4 bosses).
   const savedPicks = Array.isArray(entry[gameId]?.picks) ? entry[gameId].picks.slice(0, STAT_SLOTS.length) : [];
   const draft = replayDailyStatDraft(gameId, dateKey, state.all, normGens, savedPicks);
+
   state.mode = gameId;
   state.daily = {
     gameId,
@@ -1422,25 +1418,75 @@ function renderStatDraft() {
   const tier = tiers.find((t) => t.id === tierId) || tiers[tiers.length - 1];
   const isHigh = q.direction === 'high';
   const comparison = isHigh ? '>' : '<';
-  const evaluation = q.complete ? evaluateStatDraft(q, tier.id) : null;
   const daily = isDailyDraft();
+  const dailySummary = daily && q.complete ? summarizeStatDraft(q) : null;
+  const evaluation = !daily && q.complete ? evaluateStatDraft(q, tier.id) : null;
 
   clear(dom.subject);
 
   if (daily) {
-    // Non-interactive 4-tier milestone track: lights up every tier cleared on reveal.
-    const cleared = q.complete ? new Set(clearedTiers(q).map((t) => t.id)) : new Set();
+    // 4-boss achievement ladder: grades the finished draft from Blastoise -> Arceus
+    // (or Pikachu -> Magikarp) rather than locking into a single tier upfront.
+    const clearedIds = new Set(dailySummary ? dailySummary.cleared.map((t) => t.id) : []);
+    const achievedId = dailySummary?.bestTierBeat?.id || null;
     const ladder = document.createElement('div');
-    ladder.className = 'tier-ladder';
+    ladder.className = 'boss-ladder';
     for (const t of tiers) {
       const cell = document.createElement('div');
-      cell.className = 'tier-milestone';
-      if (cleared.has(t.id)) cell.classList.add('is-cleared');
-      else if (t.id === 'extreme') cell.classList.add('is-target');
-      cell.innerHTML = `<strong>${t.name}</strong><span>${comparison} ${t.bst}${cleared.has(t.id) ? ' · cleared' : ''}</span>`;
+      cell.className = 'boss-step';
+      cell.dataset.tier = t.id;
+      if (q.complete) {
+        if (t.id === achievedId) cell.classList.add('is-cleared', 'is-achieved');
+        else if (clearedIds.has(t.id)) cell.classList.add('is-cleared');
+        else cell.classList.add('is-missed');
+      } else if (t.id === 'extreme') {
+        cell.classList.add('is-top');
+      }
+      const img = document.createElement('img');
+      img.src = spriteUrl(t.pokemonId);
+      img.alt = t.name;
+      img.width = 48;
+      img.height = 48;
+      const nameEl = document.createElement('strong');
+      nameEl.textContent = t.name;
+      const bstEl = document.createElement('span');
+      bstEl.className = 'boss-bst';
+      bstEl.textContent = `${comparison} ${t.bst}`;
+      cell.append(img, nameEl, bstEl);
       ladder.append(cell);
     }
     dom.subject.append(ladder);
+
+    const summaryRow = document.createElement('div');
+    summaryRow.className = 'draft-summary-row';
+    if (dailySummary) {
+      const bossChip = document.createElement('span');
+      bossChip.className = `pokemon-note draft-total ${dailySummary.clearedCount > 0 ? 'is-good' : 'is-bad'}`;
+      if (dailySummary.bestTierBeat) {
+        const verb = isHigh ? 'Beat' : 'Under';
+        bossChip.textContent = `${verb} ${dailySummary.bestTierBeat.name} (${dailySummary.clearedCount}/${dailySummary.totalTiers})`;
+      } else {
+        bossChip.textContent = `0/${dailySummary.totalTiers} bosses`;
+      }
+      const totalChip = document.createElement('span');
+      totalChip.className = 'pokemon-note';
+      totalChip.textContent = `Team total ${dailySummary.total} BST`;
+      const picksChip = document.createElement('span');
+      picksChip.className = 'pokemon-note';
+      picksChip.textContent = `${dailySummary.optimalPicks}/${dailySummary.choiceCount} optimal picks`;
+      summaryRow.append(bossChip, totalChip, picksChip);
+    } else {
+      const rangeChip = document.createElement('span');
+      rangeChip.className = 'pokemon-note';
+      rangeChip.textContent = isHigh
+        ? `Climb ${tiers[0].name} (${tiers[0].bst}) → ${tiers[tiers.length - 1].name} (${tiers[tiers.length - 1].bst})`
+        : `Drop ${tiers[0].name} (${tiers[0].bst}) → ${tiers[tiers.length - 1].name} (${tiers[tiers.length - 1].bst})`;
+      const progChip = document.createElement('span');
+      progChip.className = 'pokemon-note';
+      progChip.textContent = `${q.picksMade} / 6 locked`;
+      summaryRow.append(rangeChip, progChip);
+    }
+    dom.subject.append(summaryRow);
   } else {
     // 4-tier selector pills inside unlimited mode.
     const picker = document.createElement('div');
@@ -1456,49 +1502,54 @@ function renderStatDraft() {
       picker.append(btn);
     }
     dom.subject.append(picker);
+
+    // Target Pokémon banner: sprite, goal, and progress/revealed total.
+    const target = document.createElement('div');
+    target.className = 'draft-target';
+
+    const img = document.createElement('img');
+    img.src = spriteUrl(tier.pokemonId);
+    img.alt = tier.name;
+    img.width = 96;
+    img.height = 96;
+
+    const info = document.createElement('div');
+    info.className = 'draft-target-info';
+    const goal = document.createElement('div');
+    goal.className = 'draft-goal';
+    goal.innerHTML = isHigh
+      ? `Beat <strong>${tier.name}</strong>`
+      : `Stay below <strong>${tier.name}</strong>`;
+    const meta = document.createElement('div');
+    meta.className = 'draft-meta';
+    const goalChip = document.createElement('span');
+    goalChip.className = 'pokemon-note';
+    goalChip.textContent = `Target ${comparison} ${tier.bst} BST`;
+    const progressChip = document.createElement('span');
+    if (evaluation) {
+      progressChip.className = `pokemon-note draft-total ${evaluation.won ? 'is-good' : 'is-bad'}`;
+      progressChip.textContent = `Team total ${evaluation.total}`;
+    } else {
+      progressChip.className = 'pokemon-note';
+      progressChip.textContent = `${q.picksMade} / 6 locked`;
+    }
+    meta.append(goalChip, progressChip);
+    info.append(goal, meta);
+    target.append(img, info);
+    dom.subject.append(target);
   }
-
-  // Target Pokémon banner: sprite, goal, and progress/revealed total.
-  const target = document.createElement('div');
-  target.className = 'draft-target';
-
-  const img = document.createElement('img');
-  img.src = spriteUrl(tier.pokemonId);
-  img.alt = tier.name;
-  img.width = 96;
-  img.height = 96;
-
-  const info = document.createElement('div');
-  info.className = 'draft-target-info';
-  const goal = document.createElement('div');
-  goal.className = 'draft-goal';
-  goal.innerHTML = isHigh
-    ? `Beat <strong>${tier.name}</strong>`
-    : `Stay below <strong>${tier.name}</strong>`;
-  const meta = document.createElement('div');
-  meta.className = 'draft-meta';
-  const goalChip = document.createElement('span');
-  goalChip.className = 'pokemon-note';
-  goalChip.textContent = `Target ${comparison} ${tier.bst} BST`;
-  const progressChip = document.createElement('span');
-  if (evaluation) {
-    progressChip.className = `pokemon-note draft-total ${evaluation.won ? 'is-good' : 'is-bad'}`;
-    progressChip.textContent = `Team total ${evaluation.total}`;
-  } else {
-    progressChip.className = 'pokemon-note';
-    progressChip.textContent = `${q.picksMade} / 6 locked`;
-  }
-  meta.append(goalChip, progressChip);
-  info.append(goal, meta);
-  target.append(img, info);
-  dom.subject.append(target);
 
   // Round prompt (never reveals any stat until all 6 are locked).
   const finalRoll = q.picksMade === STAT_SLOTS.length - 1;
   const openSlotIndex = q.locked.findIndex((p) => !p);
   if (q.complete) {
-    dom.prompt.innerHTML = `All 6 base stats revealed — total ${evaluation.total} vs ${comparison} ${tier.bst}.`
-      + '<span class="assumptions">tap any Pokémon below to see how your pick ranked against that round\'s options</span>';
+    if (dailySummary) {
+      dom.prompt.innerHTML = `All 6 base stats revealed — total <strong>${dailySummary.total}</strong> BST.`
+        + '<span class="assumptions">tap any Pokémon or pick pill to inspect how your choice ranked against that round\'s options</span>';
+    } else {
+      dom.prompt.innerHTML = `All 6 base stats revealed — total ${evaluation.total} vs ${comparison} ${tier.bst}.`
+        + '<span class="assumptions">tap any Pokémon below to see how your pick ranked against that round\'s options</span>';
+    }
   } else if (finalRoll) {
     const slot = STAT_SLOTS[openSlotIndex];
     const finalMon = q.offered[openSlotIndex];
@@ -1635,6 +1686,9 @@ function inspectStatSlot(slotIndex) {
   if (!state.question?.complete) return;
   state.inspectedSlot = state.inspectedSlot === slotIndex ? null : slotIndex;
   renderStatDraft();
+  for (const pill of dom.resultExtra.querySelectorAll('.pick-grade-pill')) {
+    pill.classList.toggle('is-inspected', Number(pill.dataset.slot) === state.inspectedSlot);
+  }
 }
 
 function renderPickReview(q, slotIndex) {
@@ -1682,6 +1736,9 @@ function renderPickReview(q, slotIndex) {
   closeBtn.addEventListener('click', () => {
     state.inspectedSlot = null;
     renderStatDraft();
+    for (const pill of dom.resultExtra.querySelectorAll('.pick-grade-pill')) {
+      pill.classList.remove('is-inspected');
+    }
   });
 
   head.append(titleWrap, closeBtn);
@@ -1784,7 +1841,7 @@ function statDraftHeadlineAndDetail(draft, tierId, { includeOptimal = false } = 
 
   let prefix = '';
   if (includeOptimal) {
-    const s = summarizeStatDraft(draft);
+    const s = summarizeStatDraft(draft, tierId);
     prefix = `${s.optimalPicks}/${s.choiceCount} optimal picks · `;
   }
 
@@ -1793,11 +1850,57 @@ function statDraftHeadlineAndDetail(draft, tierId, { includeOptimal = false } = 
 
 function showDailyStatDraftResult(draft) {
   const d = state.daily;
-  const { won, headline, detail } = statDraftHeadlineAndDetail(draft, 'extreme', { includeOptimal: true });
+  const s = summarizeStatDraft(draft);
+  const isHigh = draft.direction === 'high';
+  const passed = s.clearedCount > 0;
+
+  let headline;
+  if (s.clearedCount === s.totalTiers) {
+    headline = isHigh
+      ? `Top Rank — ${s.total} beats ${s.bestTierBeat.name} (${s.bestTierBeat.bst})!`
+      : `Top Rank — ${s.total} stays under ${s.bestTierBeat.name} (${s.bestTierBeat.bst})!`;
+  } else if (s.bestTierBeat) {
+    const verb = isHigh ? 'Beat' : 'Under';
+    const gap = s.marginToNext === 0
+      ? `tied ${s.nextTier.name}`
+      : isHigh
+        ? `${Math.abs(s.marginToNext)} short of ${s.nextTier.name}`
+        : `${Math.abs(s.marginToNext)} over ${s.nextTier.name}`;
+    headline = `${verb} ${s.bestTierBeat.name} (${s.clearedCount}/${s.totalTiers}) — ${s.total} BST · ${gap}`;
+  } else if (s.marginToNext === 0) {
+    const needed = isHigh ? s.nextTier.bst + 1 : s.nextTier.bst - 1;
+    headline = `Tied ${s.nextTier.name} (${s.nextTier.bst}) — needed ${needed}`;
+  } else {
+    headline = isHigh
+      ? `${s.total} BST — ${Math.abs(s.marginToNext)} short of ${s.nextTier.name} (${s.nextTier.bst})`
+      : `${s.total} BST — ${Math.abs(s.marginToNext)} over ${s.nextTier.name} (${s.nextTier.bst})`;
+  }
+
+  const parts = STAT_SLOTS.map((slot) => `${slot.short} ${draft.locked[slot.index].stats[slot.index]}`);
+  const detail = `${s.optimalPicks}/${s.choiceCount} optimal picks · ${parts.join(' + ')} = ${s.total}`;
 
   dom.next.hidden = true;
   clear(dom.resultExtra);
   dom.resultExtra.hidden = false;
+
+  // Individual pick grades in draft order (clickable to open that round's review).
+  const pickStrip = document.createElement('div');
+  pickStrip.className = 'pick-grade-strip';
+  for (const p of s.pickGrades) {
+    const slot = STAT_SLOTS[p.slotIndex];
+    const pill = document.createElement('button');
+    pill.type = 'button';
+    pill.className = `pick-grade-pill is-${p.tier}`;
+    if (state.inspectedSlot === p.slotIndex) pill.classList.add('is-inspected');
+    pill.dataset.slot = String(p.slotIndex);
+    const labelEl = document.createElement('span');
+    labelEl.textContent = `P${p.pickNumber} · ${slot.short}`;
+    const rankEl = document.createElement('strong');
+    rankEl.textContent = p.totalOptions === 1 ? 'Final' : `#${p.rank}/${p.totalOptions}`;
+    pill.append(labelEl, rankEl);
+    pill.addEventListener('click', () => inspectStatSlot(p.slotIndex));
+    pickStrip.append(pill);
+  }
 
   const actions = document.createElement('div');
   actions.className = 'action-row';
@@ -1827,8 +1930,8 @@ function showDailyStatDraftResult(draft) {
   countdown.dataset.dailyDate = d.dateKey;
   countdown.textContent = `Next daily in ${formatCountdown(msUntilNextPstMidnight())} · resets midnight PST`;
 
-  dom.resultExtra.append(actions, countdown);
-  showResult(won, detail, { headline, focusNext: false });
+  dom.resultExtra.append(pickStrip, actions, countdown);
+  showResult(passed, detail, { headline, focusNext: false });
 }
 
 function chooseStatSlot(slotIndex) {

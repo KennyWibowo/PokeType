@@ -281,9 +281,10 @@ a { color: var(--accent); }
   background: var(--surface-2);
   border: 1px solid var(--line-strong);
 }
-.pip-good { background: var(--good); border-color: var(--good); }
-.pip-mid  { background: var(--accent); border-color: var(--accent); }
-.pip-bad  { background: var(--bad); border-color: var(--bad); }
+.pip-good  { background: var(--good); border-color: var(--good); }
+.pip-mid   { background: var(--accent); border-color: var(--accent); }
+.pip-bad   { background: var(--bad); border-color: var(--bad); }
+.pip-final { background: rgba(255, 255, 255, 0.25); border-color: rgba(255, 255, 255, 0.35); }
 .daily-card-outcome {
   font-size: 0.78rem;
   font-weight: 700;
@@ -1160,35 +1161,106 @@ a { color: var(--accent); }
   color: var(--bad);
 }
 
-.tier-ladder {
+.boss-ladder {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
   margin-bottom: 14px;
 }
-.tier-milestone {
+.boss-step {
   display: grid;
-  gap: 1px;
-  padding: 7px 6px;
+  justify-items: center;
+  gap: 2px;
+  padding: 8px 6px 9px;
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: 11px;
   background: var(--surface-2);
   color: var(--muted);
   text-align: center;
   font-variant-numeric: tabular-nums;
 }
-.tier-milestone strong { font-size: 0.82rem; color: var(--text); }
-.tier-milestone span { font-size: 0.68rem; }
-.tier-milestone.is-target {
-  border-color: rgba(255, 203, 5, 0.55);
-  background: rgba(255, 203, 5, 0.08);
+.boss-step img {
+  width: 48px;
+  height: 48px;
+  image-rendering: pixelated;
+  filter: drop-shadow(0 3px 6px rgba(0, 0, 0, 0.4));
 }
-.tier-milestone.is-cleared {
-  border-color: rgba(63, 185, 80, 0.65);
+.boss-step strong { font-size: 0.82rem; color: var(--text); line-height: 1.2; }
+.boss-step .boss-bst { font-size: 0.7rem; }
+.boss-step.is-top {
+  border-color: rgba(255, 203, 5, 0.45);
+  background: rgba(255, 203, 5, 0.06);
+}
+.boss-step.is-cleared {
+  border-color: rgba(63, 185, 80, 0.55);
+  background: rgba(63, 185, 80, 0.12);
+  color: var(--good);
+}
+.boss-step.is-cleared strong { color: var(--good); }
+.boss-step.is-achieved {
+  border-color: var(--good);
+  background: rgba(63, 185, 80, 0.2);
+  box-shadow: 0 0 0 1px var(--good);
+}
+.boss-step.is-missed {
+  opacity: 0.48;
+}
+
+.draft-summary-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.pick-grade-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  width: 100%;
+}
+.pick-grade-pill {
+  display: grid;
+  gap: 1px;
+  padding: 6px 6px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface-2);
+  color: var(--muted);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  transition: border-color 0.12s ease, transform 0.1s ease;
+}
+.pick-grade-pill:hover { transform: translateY(-1px); border-color: var(--line-strong); }
+.pick-grade-pill span { font-size: 0.66rem; font-weight: 700; letter-spacing: 0.03em; text-transform: uppercase; }
+.pick-grade-pill strong { font-size: 0.82rem; font-weight: 800; color: var(--text); }
+.pick-grade-pill.is-good {
+  border-color: rgba(63, 185, 80, 0.55);
   background: rgba(63, 185, 80, 0.14);
   color: var(--good);
 }
-.tier-milestone.is-cleared strong { color: var(--good); }
+.pick-grade-pill.is-good strong { color: var(--good); }
+.pick-grade-pill.is-mid {
+  border-color: rgba(255, 203, 5, 0.55);
+  background: rgba(255, 203, 5, 0.14);
+  color: var(--accent);
+}
+.pick-grade-pill.is-mid strong { color: var(--accent); }
+.pick-grade-pill.is-bad {
+  border-color: rgba(240, 85, 106, 0.55);
+  background: rgba(240, 85, 106, 0.14);
+  color: var(--bad);
+}
+.pick-grade-pill.is-bad strong { color: var(--bad); }
+.pick-grade-pill.is-final {
+  border-color: var(--line-strong);
+  background: rgba(255, 255, 255, 0.05);
+}
+.pick-grade-pill.is-inspected {
+  box-shadow: 0 0 0 1.5px var(--accent);
+}
 
 /* ----------------------------------------------------------- daily summary */
 .summary-stack {
@@ -1377,7 +1449,8 @@ a { color: var(--accent); }
     padding: 7px 8px;
     font-size: 0.72rem;
   }
-  .tier-ladder { grid-template-columns: repeat(4, 1fr); }
+  .boss-ladder { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .pick-grade-strip { grid-template-columns: repeat(6, minmax(0, 1fr)); }
   .mode-grid { grid-template-columns: repeat(3, 1fr); }
   .multipliers.count-6 { grid-template-columns: repeat(3, 1fr); }
   .type-grid { grid-template-columns: repeat(6, 1fr); }

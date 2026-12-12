@@ -866,7 +866,7 @@ test('Daily Effectiveness is deterministic per (day, gens) and isolated from Unl
   assert.equal(gen1.questions[4].move.gen, 1);
 });
 
-test('Daily Beat Arceus and Under Magikarp produce deterministic, order-fair 6x6 unique boards', () => {
+test('Daily High Roll and Low Roll produce deterministic, order-fair 6x6 unique boards', () => {
   for (const mode of ['stathigh', 'statlow']) {
     const a = buildDailyStatDraft(mode, '2026-12-11', all, []);
     const b = buildDailyStatDraft(mode, '2026-12-11', all, []);
@@ -902,7 +902,7 @@ test('Daily Beat Arceus and Under Magikarp produce deterministic, order-fair 6x6
     }
   }
 
-  // Beat Arceus and Under Magikarp on the same day use independent seeds.
+  // High Roll and Low Roll on the same day use independent seeds.
   const high = buildDailyStatDraft('stathigh', '2026-12-11', all, []);
   const low = buildDailyStatDraft('statlow', '2026-12-11', all, []);
   assert.notDeepEqual(high.board[0].map((p) => p.id), low.board[0].map((p) => p.id));
@@ -966,15 +966,19 @@ test('Daily Effectiveness scoring and spoiler-free share formatting', () => {
   assert.ok(!text.includes(ultra.move.name), 'share text must not spoil move names');
 });
 
-test('Daily Stat Draft summary, share text and combined daily share', () => {
+test('Daily High Roll and Low Roll boss-ladder grading, pick grades, and share text', () => {
   const highDraft = replayDailyStatDraft('stathigh', '2026-12-11', all, [1], [0, 1, 2, 3, 4, 5]);
   const lowDraft = replayDailyStatDraft('statlow', '2026-12-11', all, [1], [0, 1, 2, 3, 4, 5]);
   const highSum = summarizeStatDraft(highDraft);
   const lowSum = summarizeStatDraft(lowDraft);
 
   assert.equal(highSum.choiceCount, 5);
-  assert.equal(highSum.qualities.length, 6);
-  assert.equal(clearedTiers(highDraft).length, STAT_TIERS.stathigh.filter((t) => highDraft.total > t.bst).length);
+  assert.equal(highSum.totalTiers, 4);
+  assert.equal(highSum.clearedCount, STAT_TIERS.stathigh.filter((t) => highDraft.total > t.bst).length);
+  assert.equal(highSum.pickGrades.length, 6);
+  assert.equal(highSum.pickGrades[5].tier, 'final');
+  assert.equal(highSum.pickGrades[5].emoji, '⬜');
+  assert.equal(clearedTiers(highDraft).length, highSum.clearedCount);
 
   const highText = formatStatDraftShare({
     dateKey: '2026-12-11',
@@ -982,8 +986,9 @@ test('Daily Stat Draft summary, share text and combined daily share', () => {
     draft: highDraft,
     url: 'https://poketype.wibow.io/',
   });
-  assert.ok(highText.includes('Beat Arceus (Gen I)'));
-  assert.ok(highText.includes(`${highSum.total} BST`));
+  assert.ok(highText.includes(`High Roll (Gen I) — ${highSum.total} BST`));
+  assert.ok(highText.includes(`Bosses: ${highSum.bossGrid} (${highSum.clearedCount}/4)`));
+  assert.ok(highText.includes(`Picks: ${highSum.pickGrid} (${highSum.optimalPicks}/5 optimal)`));
   assert.ok(highText.includes('https://poketype.wibow.io/?gens=1'));
   for (const p of highDraft.locked) {
     assert.ok(!highText.includes(p.name), `share text must not spoil ${p.name}`);
@@ -995,8 +1000,9 @@ test('Daily Stat Draft summary, share text and combined daily share', () => {
     draft: lowDraft,
     url: 'https://poketype.wibow.io/',
   });
-  assert.ok(lowText.includes('Under Magikarp (Gen I)'));
-  assert.ok(lowText.includes(`${lowSum.total} BST`));
+  assert.ok(lowText.includes(`Low Roll (Gen I) — ${lowSum.total} BST`));
+  assert.ok(lowText.includes(`Bosses: ${lowSum.bossGrid} (${lowSum.clearedCount}/4)`));
+  assert.ok(lowText.includes(`Picks: ${lowSum.pickGrid}`));
 
   const puzzle = buildDailyEffectiveness('2026-12-11', all, [1]);
   const results = puzzle.questions.map((q) => scoreEffectivenessTurn(q, q.answer));
@@ -1010,8 +1016,8 @@ test('Daily Stat Draft summary, share text and combined daily share', () => {
   });
   assert.ok(combined.includes('PokéType Daily #1 · Dec 11, 2026 (Gen I)'));
   assert.ok(combined.includes('Effectiveness: 5/5 · 500/500 🟩🟩🟩🟩🟩'));
-  assert.ok(combined.includes(`Beat Arceus: ${highSum.total} BST`));
-  assert.ok(combined.includes(`Under Magikarp: ${lowSum.total} BST`));
+  assert.ok(combined.includes(`High Roll: ${highSum.total} BST`));
+  assert.ok(combined.includes(`Low Roll: ${lowSum.total} BST`));
   assert.ok(combined.includes('https://poketype.wibow.io/?gens=1'));
   assert.equal(Object.keys(DAILY_GAMES).length, 3);
 });

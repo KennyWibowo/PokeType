@@ -16,13 +16,14 @@ pool faces the exact same puzzles.
   Rounds 1–4 score 100 pts each; Master scores up to 100 pts by proximity
   (`100 − 3 × delta` within 10 percentage points, 0 beyond), for a collective
   score out of `5/5` and `500` points.
-- **Beat Arceus** — Daily 6-slot base-stat draft on a deterministic 6×6 board
-  (every open slot shows the same Pokémon on each round regardless of pick
-  order). Clear Blastoise (530), Dragonite (600), Mewtwo (680), up to Arceus
-  (`> 720` BST), then tap any revealed card to inspect how each pick ranked
-  against that round's options.
-- **Under Magikarp** — The low-stat mirror: stay below Pikachu (320), Ditto
-  (288), Bidoof (250), down to Magikarp (`< 200` BST).
+- **High Roll** — Daily 6-slot high-BST draft on a shared deterministic 6×6
+  board (every open slot offers the same Pokémon on each round regardless of
+  pick order). Graded across the full boss ladder — Blastoise (`> 530`),
+  Dragonite (`> 600`), Mewtwo (`> 680`), up to Arceus (`> 720`) — alongside a
+  turn-by-turn grade of every individual pick (`#1/6` … `Final`).
+- **Low Roll** — The low-BST mirror on a shared daily board, graded from
+  Pikachu (`< 320`), Ditto (`< 288`), Bidoof (`< 250`), down to Magikarp
+  (`< 200`) alongside each pick's individual rank.
 
 Each completed daily game ends with a spoiler-free **Share Score** button (and
 a combined daily summary once 2+ challenges are complete) that links back to
@@ -42,8 +43,8 @@ per-mode streak counters across all nine modes:
 | Master | **Master** | **Scyther** at +4 Atk uses **X-Scissor** on **Typhlosion** | The whole damage formula |
 | Premier | **Type ID** | What type is **Bulbasaur**? | Pick its one or two types out of all 18 |
 | Timer | **Dex ID** | Which Pokémon takes 4× from Rock, 2× from Water and nothing from Ground? | A whole defensive spread, read backwards |
-| Luxury | **Stat High** | Draft 6 hidden base stats | Beat Blastoise (530) up to Arceus (720) |
-| Dive | **Stat Low** | Draft 6 hidden base stats | Stay under Pikachu (320) down to Magikarp (200) |
+| Luxury | **High Roll** | Draft 6 hidden base stats | Beat Blastoise (530) up to Arceus (720) |
+| Dive | **Low Roll** | Draft 6 hidden base stats | Stay under Pikachu (320) down to Magikarp (200) |
 
 Easy offers the four results a single type can produce. Medium, Hard and Ultra
 offer all six — 4×, 2×, 1×, ½×, ¼× and 0× — because two types multiply, and

@@ -30,21 +30,21 @@ export const DAILY_GAMES = {
   },
   stathigh: {
     id: 'stathigh',
-    title: 'Beat Arceus',
+    title: 'High Roll',
     badge: 'Daily Draft',
     ball: 'luxury',
     needs: [],
-    name: 'Beat Arceus',
-    blurb: 'Draft six hidden base stats from today’s board to clear Blastoise up to Arceus (> 720).',
+    name: 'High Roll',
+    blurb: 'Draft six hidden base stats to climb from Blastoise (> 530) up to Arceus (> 720).',
   },
   statlow: {
     id: 'statlow',
-    title: 'Under Magikarp',
+    title: 'Low Roll',
     badge: 'Daily Draft',
     ball: 'dive',
     needs: [],
-    name: 'Under Magikarp',
-    blurb: 'Draft six hidden base stats from today’s board to stay below Pikachu down to Magikarp (< 200).',
+    name: 'Low Roll',
+    blurb: 'Draft six hidden base stats to duck under Pikachu (< 320) down to Magikarp (< 200).',
   },
 };
 
@@ -229,9 +229,9 @@ export function buildDailyEffectiveness(dateKey, all, gens = []) {
 }
 
 /**
- * Builds today's deterministic 6-round x 6-slot board for Beat Arceus or
- * Under Magikarp. Drawing 36 distinct species (minimum single-gen pool is 72
- * in Gen VI) guarantees two properties at once:
+ * Builds today's deterministic 6-round x 6-slot board for High Roll or
+ * Low Roll. Drawing 36 distinct species (minimum single-gen pool is 72 in
+ * Gen VI) guarantees two properties at once:
  *   1. Everyone sees the exact same slot offers on each round regardless of
  *      which slot they locked on earlier turns.
  *   2. No species can ever repeat across locked or offered slots.
@@ -336,24 +336,83 @@ export function summarizeEffectiveness(results) {
   return { correctCount, totalRounds: DAILY_EFFECTIVENESS_MODES.length, totalPoints, maxPoints, grid, master };
 }
 
+const PICK_TIER_EMOJI = { good: '🟩', mid: '🟨', bad: '🟥', final: '⬜' };
+
+/**
+ * Grades a completed daily High Roll / Low Roll draft across the full 4-boss
+ * ladder (Blastoise -> Arceus / Pikachu -> Magikarp) AND grades each
+ * individual pick in chronological order against that turn's offered options.
+ */
 export function summarizeStatDraft(draft) {
+  const tiers = STAT_TIERS[draft.mode];
   const evaluation = evaluateStatDraft(draft, 'extreme');
+  const total = evaluation.total;
+  const isHigh = draft.direction === 'high';
+  const beats = (bst) => (isHigh ? total > bst : total < bst);
+
+  const cleared = tiers.filter((t) => beats(t.bst));
+  const clearedCount = cleared.length;
+  const bestTierBeat = cleared[clearedCount - 1] || null;
+  const nextTier = tiers[clearedCount] || null;
+  const marginToNext = nextTier
+    ? (isHigh ? total - nextTier.bst : nextTier.bst - total)
+    : evaluation.margin;
+  const bossGrid = tiers.map((t) => (beats(t.bst) ? '🟩' : '⬛')).join('');
+
+  // Individual pick grades in draft order (Pick 1 -> Pick 6).
+  const pickGrades = [];
   let optimalPicks = 0;
   let choiceCount = 0;
-  for (let i = 0; i < STAT_SLOTS.length; i++) {
-    const info = rankStatPick(draft, i);
-    if (info && info.totalOptions > 1) {
+  const history = Array.isArray(draft.history) ? draft.history : [];
+  for (const h of history) {
+    const info = rankStatPick(draft, h.chosenSlot);
+    if (!info) continue;
+    let pickTier;
+    if (info.totalOptions === 1) {
+      pickTier = 'final';
+    } else {
       choiceCount++;
-      if (info.rank === 1) optimalPicks++;
+      if (info.rank === 1) {
+        optimalPicks++;
+        pickTier = 'good';
+      } else if (info.rank === 2 && info.totalOptions > 2) {
+        pickTier = 'mid';
+      } else {
+        pickTier = 'bad';
+      }
     }
+    pickGrades.push({
+      pickNumber: info.pickNumber,
+      slotIndex: info.chosenSlot,
+      rank: info.rank,
+      totalOptions: info.totalOptions,
+      value: info.chosen.value,
+      diffFromBest: info.diffFromBest,
+      pokemon: info.chosen.pokemon,
+      tier: pickTier,
+      emoji: PICK_TIER_EMOJI[pickTier],
+    });
   }
+
   const qualities = STAT_SLOTS.map((s) =>
     statSlotQuality(draft.locked[s.index].stats[s.index], draft.direction));
   const grid = qualities.map((q) => QUALITY_EMOJI[q]).join('');
+  const pickGrid = pickGrades.map((p) => p.emoji).join('');
+
   return {
     ...evaluation,
     mode: draft.mode,
     direction: draft.direction,
+    tiers,
+    cleared,
+    clearedCount,
+    totalTiers: tiers.length,
+    bestTierBeat,
+    nextTier,
+    marginToNext,
+    bossGrid,
+    pickGrades,
+    pickGrid,
     optimalPicks,
     choiceCount,
     qualities,
@@ -379,30 +438,29 @@ export function formatEffectivenessShare({ dateKey, gens = [], results, url }) {
   ].join('\n');
 }
 
-function statDraftOutcomeTag(summary) {
-  const { won, margin, tier, bestTierBeat, direction } = summary;
+function statDraftRankLabel(summary) {
+  const { clearedCount, totalTiers, bestTierBeat, nextTier, direction } = summary;
   const isHigh = direction === 'high';
-  if (won) return isHigh ? `🏆 Beat ${tier.name}!` : `🏆 Under ${tier.name}!`;
-  const gap = margin === 0
-    ? `tied ${tier.name}`
-    : isHigh ? `${Math.abs(margin)} short of ${tier.name}` : `${Math.abs(margin)} over ${tier.name}`;
-  if (bestTierBeat) {
-    const beatText = isHigh ? `Beat ${bestTierBeat.name}` : `Under ${bestTierBeat.name}`;
-    return `${beatText} · ${gap}`;
+  if (clearedCount === totalTiers) {
+    return isHigh ? `🏆 Beat ${bestTierBeat.name}!` : `🏆 Under ${bestTierBeat.name}!`;
   }
-  return gap;
+  if (bestTierBeat) {
+    return isHigh ? `Beat ${bestTierBeat.name}` : `Under ${bestTierBeat.name}`;
+  }
+  return isHigh ? `Below ${nextTier.name}` : `Above ${nextTier.name}`;
 }
 
 export function formatStatDraftShare({ dateKey, gens = [], draft, url }) {
   const s = summarizeStatDraft(draft);
   const gameTitle = DAILY_GAMES[draft.mode].title;
   const poolLabel = formatGensLabel(gens);
-  const outcome = statDraftOutcomeTag(s);
-  const picksNote = s.choiceCount > 0 ? ` · ${s.optimalPicks}/${s.choiceCount} optimal picks` : '';
+  const rankLabel = statDraftRankLabel(s);
+  const picksNote = s.choiceCount > 0 ? ` (${s.optimalPicks}/${s.choiceCount} optimal)` : '';
   return [
     dailyHeader(dateKey),
-    `${gameTitle} (${poolLabel}) — ${s.total} BST (${outcome})`,
-    `${s.grid}${picksNote}`,
+    `${gameTitle} (${poolLabel}) — ${s.total} BST · ${rankLabel}`,
+    `Bosses: ${s.bossGrid} (${s.clearedCount}/${s.totalTiers})`,
+    `Picks: ${s.pickGrid}${picksNote}`,
     shareUrl(url, gens),
   ].join('\n');
 }
@@ -416,15 +474,12 @@ export function formatCombinedDailyShare({
     const s = summarizeEffectiveness(effectivenessResults);
     lines.push(`Effectiveness: ${s.correctCount}/${s.totalRounds} · ${s.totalPoints}/${s.maxPoints} ${s.grid}`);
   }
-  if (stathighDraft?.complete) {
-    const s = summarizeStatDraft(stathighDraft);
-    const badge = s.won ? ' 🏆' : s.bestTierBeat ? ` (${s.bestTierBeat.name})` : '';
-    lines.push(`Beat Arceus: ${s.total} BST${badge} ${s.grid}`);
-  }
-  if (statlowDraft?.complete) {
-    const s = summarizeStatDraft(statlowDraft);
-    const badge = s.won ? ' 🏆' : s.bestTierBeat ? ` (${s.bestTierBeat.name})` : '';
-    lines.push(`Under Magikarp: ${s.total} BST${badge} ${s.grid}`);
+  for (const draft of [stathighDraft, statlowDraft]) {
+    if (!draft?.complete) continue;
+    const s = summarizeStatDraft(draft);
+    const gameTitle = DAILY_GAMES[draft.mode].title;
+    const rankLabel = statDraftRankLabel(s);
+    lines.push(`${gameTitle}: ${s.total} BST · ${rankLabel} (${s.clearedCount}/${s.totalTiers}) · ${s.pickGrid}`);
   }
   lines.push(shareUrl(url, gens));
   return lines.join('\n');

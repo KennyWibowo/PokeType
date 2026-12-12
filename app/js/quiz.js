@@ -44,13 +44,13 @@ export const MODES = {
     blurb: 'A whole defensive spread — weaknesses, resistances, immunities, abilities included.',
   },
   stathigh: {
-    title: 'Stat High', ball: 'luxury', answers: 'statdraft', needs: [], group: 'stats',
-    name: 'Beat Arceus',
+    title: 'High Roll', ball: 'luxury', answers: 'statdraft', needs: [], group: 'stats',
+    name: 'Draft high stats',
     blurb: 'Draft six hidden base stats from random rolls to outscore Blastoise up to Arceus.',
   },
   statlow: {
-    title: 'Stat Low', ball: 'dive', answers: 'statdraft', needs: [], group: 'stats',
-    name: 'Under Magikarp',
+    title: 'Low Roll', ball: 'dive', answers: 'statdraft', needs: [], group: 'stats',
+    name: 'Draft low stats',
     blurb: 'Draft six hidden base stats from random rolls to stay below Pikachu down to Magikarp.',
   },
 };
