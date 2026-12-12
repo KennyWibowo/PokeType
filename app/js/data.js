@@ -102,8 +102,8 @@ export function attackerPool(gens, moveIds) {
   });
 }
 
-export function randomOf(list) {
-  return list[Math.floor(Math.random() * list.length)];
+export function randomOf(list, rng = Math.random) {
+  return list[Math.floor(rng() * list.length)];
 }
 
 /**
@@ -111,13 +111,13 @@ export function randomOf(list) {
  * questions does not repeat itself. Falls back to a plain pick when the pool
  * is too small for that to be possible.
  */
-export function pickFresh(list, recent, memory = 12) {
+export function pickFresh(list, recent, memory = 12, rng = Math.random) {
   if (list.length === 0) return null;
-  let choice = randomOf(list);
+  let choice = randomOf(list, rng);
   if (list.length > memory) {
     let guard = 0;
     while (recent.includes(choice.id ?? choice) && guard++ < 40) {
-      choice = randomOf(list);
+      choice = randomOf(list, rng);
     }
   }
   recent.push(choice.id ?? choice);

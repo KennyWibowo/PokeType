@@ -4,40 +4,60 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="description" content="A quick drill for the Pokémon type chart: how effective is this move against this Pokémon?">
+<meta name="description" content="Daily Pokémon type effectiveness gauntlet, Beat Arceus &amp; Under Magikarp stat drafts — plus unlimited drill modes.">
 <meta name="theme-color" content="#151821">
-<title>PokéType — type effectiveness drill</title>
+<title>PokéType — daily Pokémon type &amp; stat challenges</title>
 <link rel="icon" href="favicon.svg">
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
 
 <header class="topbar">
-  <button id="back" class="ghost-btn" hidden>← Modes</button>
+  <button id="back" class="ghost-btn" hidden>← Daily</button>
   <h1 class="brand">Poké<span>Type</span></h1>
   <div id="streak" class="streak" hidden>
     <div class="streak-now"><svg class="streak-flame" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" focusable="false"><path fill="currentColor" d="M12 1.5c.9 3.3-.4 5.2-1.9 6.9C8.4 10.3 6.6 12.2 6.6 15a5.4 5.4 0 0 0 10.8 0c0-2.1-.9-3.7-1.9-5.1-.4.8-1 1.4-1.7 1.7.7-2.6-.1-6.4-1.8-10.1Z"/></svg><strong id="streak-current">0</strong></div>
     <div class="streak-best">best <strong id="streak-best">0</strong></div>
   </div>
+  <div id="daily-hud" class="daily-hud" hidden></div>
 </header>
 
 <main>
   <!-- ---------------------------------------------------------------- home -->
   <section id="home" class="screen">
-    <p class="tagline">How much damage does that move actually do? Pick a mode.</p>
+    <p class="tagline">Daily Pokémon type &amp; stat challenges — plus unlimited practice.</p>
 
-    <h2 class="section-heading">Effectiveness</h2>
-    <div id="modes-effect" class="mode-grid"></div>
+    <div class="home-tabs" role="tablist" aria-label="Game mode">
+      <button id="tab-daily" type="button" class="home-tab active" role="tab" aria-selected="true" data-tab="daily">Daily</button>
+      <button id="tab-unlimited" type="button" class="home-tab" role="tab" aria-selected="false" data-tab="unlimited">Unlimited</button>
+    </div>
 
-    <h2 class="section-heading">Typing</h2>
-    <div id="modes-typing" class="mode-grid"></div>
+    <div id="home-daily" class="home-panel" role="tabpanel" aria-labelledby="tab-daily">
+      <div class="daily-meta">
+        <div id="daily-heading" class="daily-heading"></div>
+        <div id="daily-countdown" class="daily-countdown"></div>
+      </div>
 
-    <h2 class="section-heading">Base Stats</h2>
-    <div id="modes-stats" class="mode-grid"></div>
+      <div id="daily-grid" class="daily-grid"></div>
+      <div id="daily-share-bar" class="daily-share-bar card" hidden></div>
+
+      <p class="daily-note">Same daily puzzles for everyone using the same Pokémon pool · resets at midnight PST.</p>
+    </div>
+
+    <div id="home-unlimited" class="home-panel" role="tabpanel" aria-labelledby="tab-unlimited" hidden>
+      <h2 class="section-heading">Effectiveness</h2>
+      <div id="modes-effect" class="mode-grid"></div>
+
+      <h2 class="section-heading">Typing</h2>
+      <div id="modes-typing" class="mode-grid"></div>
+
+      <h2 class="section-heading">Base Stats</h2>
+      <div id="modes-stats" class="mode-grid"></div>
+    </div>
 
     <section class="settings">
       <h2 class="section-heading">Pokémon pool</h2>
-      <p class="settings-note">Applies to <strong>Hard</strong>, <strong>Ultra</strong>, <strong>Master</strong>, <strong>Type ID</strong>, <strong>Dex ID</strong>, <strong>Stat High</strong> and <strong>Stat Low</strong>. Nothing selected means every generation; moves are included up to the newest one you pick.</p>
+      <p class="settings-note">Nothing selected means every generation; moves are included up to the newest one you pick. Daily puzzles are seeded by date and pool, so each selection has its own daily run. In Unlimited, this applies to <strong>Hard</strong>, <strong>Ultra</strong>, <strong>Master</strong>, <strong>Type ID</strong>, <strong>Dex ID</strong>, <strong>Stat High</strong> and <strong>Stat Low</strong>.</p>
       <div id="gen-filter" class="gen-filter"></div>
     </section>
   </section>
@@ -45,6 +65,7 @@
   <!-- ---------------------------------------------------------------- quiz -->
   <section id="quiz" class="screen" hidden>
     <div id="mode-banner" class="mode-banner"></div>
+    <div id="daily-progress" class="daily-progress" hidden></div>
 
     <div class="question card">
       <div id="subject" class="subject"></div>
@@ -58,8 +79,12 @@
       <p id="result-headline" class="result-headline"></p>
       <p id="result-detail" class="result-detail"></p>
       <button id="next" class="primary-btn">Next <span class="key-hint">↵</span></button>
+      <div id="result-extra" class="result-extra" hidden></div>
     </div>
   </section>
+
+  <!-- ------------------------------------------------------- daily summary -->
+  <section id="daily-summary" class="screen" hidden></section>
 </main>
 
 <footer class="footer">

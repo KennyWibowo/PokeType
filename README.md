@@ -1,15 +1,37 @@
 # PokéType
 
-A quick drill for the Pokémon type chart, at
-[poketype.wibow.io](https://poketype.wibow.io). It shows an attacking type and
-something to hit with it; you say what happens. Seven modes — five up a
-difficulty ladder and two that ask about typing itself — one streak counter, no
-timers.
+A daily Pokémon type-effectiveness & base-stat challenge — plus unlimited drill
+modes — at [poketype.wibow.io](https://poketype.wibow.io).
 
-## Modes
+## Daily Challenges
 
-Five rungs of a difficulty ladder and two that come at typing from the other
-side, each marked with the ball it is named after.
+Daily puzzles reset at **midnight PST (UTC−8)** and are deterministically
+seeded by the current PST date plus your active generation pool (`All Gens` or
+any combination of Gen I–IX). Everyone playing on the same day with the same
+pool faces the exact same puzzles.
+
+- **Effectiveness (`Easy → Master`)** — Five escalating rounds played in one
+  run: Easy (single type), Medium (dual type), Hard (hidden typing), Ultra
+  (move name + hidden typing), and Master (full damage calculation slider).
+  Rounds 1–4 score 100 pts each; Master scores up to 100 pts by proximity
+  (`100 − 3 × delta` within 10 percentage points, 0 beyond), for a collective
+  score out of `5/5` and `500` points.
+- **Beat Arceus** — Daily 6-slot base-stat draft on a deterministic 6×6 board
+  (every open slot shows the same Pokémon on each round regardless of pick
+  order). Clear Blastoise (530), Dragonite (600), Mewtwo (680), up to Arceus
+  (`> 720` BST), then tap any revealed card to inspect how each pick ranked
+  against that round's options.
+- **Under Magikarp** — The low-stat mirror: stay below Pikachu (320), Ditto
+  (288), Bidoof (250), down to Magikarp (`< 200` BST).
+
+Each completed daily game ends with a spoiler-free **Share Score** button (and
+a combined daily summary once 2+ challenges are complete) that links back to
+the game, preserving any generation filter via `?gens=…`.
+
+## Unlimited Mode
+
+Switch to the **Unlimited** tab on the home screen for endless practice with
+per-mode streak counters across all nine modes:
 
 | | Mode | The question | What you have to know |
 |---|---|---|---|
@@ -20,6 +42,8 @@ side, each marked with the ball it is named after.
 | Master | **Master** | **Scyther** at +4 Atk uses **X-Scissor** on **Typhlosion** | The whole damage formula |
 | Premier | **Type ID** | What type is **Bulbasaur**? | Pick its one or two types out of all 18 |
 | Timer | **Dex ID** | Which Pokémon takes 4× from Rock, 2× from Water and nothing from Ground? | A whole defensive spread, read backwards |
+| Luxury | **Stat High** | Draft 6 hidden base stats | Beat Blastoise (530) up to Arceus (720) |
+| Dive | **Stat Low** | Draft 6 hidden base stats | Stay under Pikachu (320) down to Magikarp (200) |
 
 Easy offers the four results a single type can produce. Medium, Hard and Ultra
 offer all six — 4×, 2×, 1×, ½×, ¼× and 0× — because two types multiply, and
@@ -108,7 +132,8 @@ app/
   js/damage.js    the damage formula, stat stages and the modelled abilities
   js/data.js      the datasets, the generation filter, repeat-avoiding picks
   js/quiz.js      question generation per mode
-  js/balls.js     the seven Poké Ball icons, as inline SVG
+  js/daily.js     PST daily rollover, deterministic PRNG, collective scoring & sharing
+  js/balls.js     the nine Poké Ball icons, as inline SVG
   js/app.js       state, rendering and input
   data/
     pokemon.json    1025 Pokémon — types, base stats, abilities
@@ -130,7 +155,7 @@ enough to be worth learning. Master does the same thing with damage brackets.
 
 ```bash
 docker compose up -d          # nginx serving app/ on the traefik proxy network
-docker compose run --rm test  # 46 logic tests, in node:22-alpine
+docker compose run --rm test  # 57 logic tests, in node:22-alpine
 python3 tools/build-dataset.py --sprites   # rebuild the Pokémon data
 ```
 

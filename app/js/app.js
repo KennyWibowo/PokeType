@@ -5,40 +5,41 @@ import {
   MODES, STAT_SLOTS, STAT_TIERS, isStatDraftMode,
   nextQuestion, pickStatSlot, evaluateStatDraft, rankStatPick, sameTypes, gradeGuess,
 } from './quiz.js';
+import {
+  DAILY_GAMES, DAILY_EFFECTIVENESS_MODES,
+  pstDateKey, dailyNumber, formatDailyDate, msUntilNextPstMidnight, formatCountdown,
+  normalizeGens, gensKey, formatGensLabel, parseGensParam, shareUrl,
+  buildDailyEffectiveness, replayDailyStatDraft,
+  statSlotQuality, scoreEffectivenessTurn, summarizeEffectiveness, summarizeStatDraft,
+  formatEffectivenessShare, formatStatDraftShare, formatCombinedDailyShare, clearedTiers,
+} from './daily.js';
 import { pokeball } from './balls.js';
 import { boostLabel, defensiveProfile, LEVEL, AVERAGE_ROLL } from './damage.js';
 
 const BEST_KEY = 'poketype.best';
 const GENS_KEY = 'poketype.gens';
 const TIER_KEY = 'poketype.tier';
+const DAILY_KEY = 'poketype.daily.v1';
 
 const el = (id) => document.getElementById(id);
 const dom = {
-  home: el('home'), quiz: el('quiz'), back: el('back'),
+  home: el('home'), quiz: el('quiz'), dailySummary: el('daily-summary'), back: el('back'),
+  tabDaily: el('tab-daily'), tabUnlimited: el('tab-unlimited'),
+  homeDaily: el('home-daily'), homeUnlimited: el('home-unlimited'),
+  dailyHeading: el('daily-heading'), dailyCountdown: el('daily-countdown'),
+  dailyGrid: el('daily-grid'), dailyShareBar: el('daily-share-bar'),
   modesEffect: el('modes-effect'), modesTyping: el('modes-typing'), modesStats: el('modes-stats'),
-  modeBanner: el('mode-banner'),
+  modeBanner: el('mode-banner'), dailyProgress: el('daily-progress'),
   streak: el('streak'), streakCurrent: el('streak-current'), streakBest: el('streak-best'),
+  dailyHud: el('daily-hud'),
   genFilter: el('gen-filter'), subject: el('subject'), prompt: el('prompt'),
   defender: el('defender'), answers: el('answers'), result: el('result'),
-  resultHeadline: el('result-headline'), resultDetail: el('result-detail'), next: el('next'),
+  resultHeadline: el('result-headline'), resultDetail: el('result-detail'),
+  next: el('next'), resultExtra: el('result-extra'),
 };
 
-const state = {
-  all: [],
-  mode: null,
-  question: null,
-  answered: false,
-  streak: 0,
-  best: readJSON(BEST_KEY, {}),
-  gens: readJSON(GENS_KEY, []),
-  tier: readJSON(TIER_KEY, { stathigh: 'extreme', statlow: 'extreme' }),
-  selection: [],
-  inspectedSlot: null,
-};
-
-// Elements built at render time. Kept here rather than looked up by id, so that
-// getElementById is only ever used for things index.html actually declares.
-const live = {};
+const SHARE_ICON_SVG = '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false"><path fill="currentColor" d="M18 16.08c-.76 0-1.44.3-1.96.77L8.91 12.7a3.27 3.27 0 0 0 0-1.39l7.02-4.11A2.99 2.99 0 1 0 14 5a2.9 2.9 0 0 0 .09.7L7.06 9.81a3 3 0 1 0 0 4.38l7.12 4.16c-.05.21-.08.43-.08.65a2.92 2.92 0 1 0 2.9-2.92Z"/></svg>';
+const SHORT_MODE_LABEL = { easy: 'Easy', medium: 'Med', hard: 'Hard', ultra: 'Ultra', master: 'Master' };
 
 // localStorage is a convenience here, not a source of truth: a private window
 // or blocked site data must not stop the game from starting.
@@ -59,6 +60,62 @@ function writeJSON(key, value) {
   }
 }
 
+function loadInitialGens() {
+  try {
+    const param = new URLSearchParams(window.location.search).get('gens');
+    const parsed = parseGensParam(param);
+    if (parsed !== null) return parsed;
+  } catch {
+    /* ignore malformed URLs */
+  }
+  return normalizeGens(readJSON(GENS_KEY, []));
+}
+
+function loadInitialTab() {
+  try {
+    const tab = new URLSearchParams(window.location.search).get('mode');
+    if (tab === 'unlimited') return 'unlimited';
+  } catch {
+    /* ignore */
+  }
+  return 'daily';
+}
+
+function pruneDailyStore(store) {
+  if (!store || typeof store !== 'object') return {};
+  const todayMs = Date.parse(`${pstDateKey()}T00:00:00Z`);
+  const cutoffMs = todayMs - 30 * 24 * 60 * 60 * 1000;
+  const pruned = {};
+  for (const [key, val] of Object.entries(store)) {
+    const datePart = key.split(':')[0];
+    const ms = Date.parse(`${datePart}T00:00:00Z`);
+    if (Number.isFinite(ms) && ms >= cutoffMs) pruned[key] = val;
+  }
+  return pruned;
+}
+
+const state = {
+  all: [],
+  loaded: false,
+  homeTab: loadInitialTab(),
+  dailyDate: pstDateKey(),
+  mode: null,
+  daily: null,
+  question: null,
+  answered: false,
+  streak: 0,
+  best: readJSON(BEST_KEY, {}),
+  gens: loadInitialGens(),
+  tier: readJSON(TIER_KEY, { stathigh: 'extreme', statlow: 'extreme' }),
+  dailyStore: pruneDailyStore(readJSON(DAILY_KEY, {})),
+  selection: [],
+  inspectedSlot: null,
+};
+
+// Elements built at render time. Kept here rather than looked up by id, so that
+// getElementById is only ever used for things index.html actually declares.
+const live = {};
+
 /* ------------------------------------------------------------ small pieces */
 
 /** Type names are stored lowercase; headings and prose need them capitalised. */
@@ -68,6 +125,34 @@ function cap(word) {
 
 function clear(node) {
   node.replaceChildren();
+}
+
+function currentShareBaseUrl() {
+  return `${window.location.origin}${window.location.pathname}`;
+}
+
+function dailyStorageKey(dateKey, gens) {
+  return `${dateKey}:${gensKey(gens)}`;
+}
+
+function getDailyEntry(dateKey, gens) {
+  return state.dailyStore[dailyStorageKey(dateKey, gens)] || {};
+}
+
+function saveDailyGameState(dateKey, gens, gameId, payload) {
+  const key = dailyStorageKey(dateKey, gens);
+  const existing = state.dailyStore[key] || {};
+  state.dailyStore[key] = { ...existing, [gameId]: payload };
+  state.dailyStore = pruneDailyStore(state.dailyStore);
+  writeJSON(DAILY_KEY, state.dailyStore);
+}
+
+function isDailyEffectiveness() {
+  return state.daily?.gameId === 'effectiveness';
+}
+
+function isDailyDraft() {
+  return state.daily && isStatDraftMode(state.daily.gameId);
 }
 
 function typeChip(type, { size = '', state: chipState = '' } = {}) {
@@ -114,7 +199,269 @@ function pokemonFigure(pokemon, { size = '', notes = [] } = {}) {
   return figure;
 }
 
+function pipRow(tiers) {
+  const row = document.createElement('span');
+  row.className = 'daily-pips';
+  row.setAttribute('aria-hidden', 'true');
+  for (const t of tiers) {
+    const pip = document.createElement('span');
+    pip.className = t ? `pip pip-${t}` : 'pip';
+    row.append(pip);
+  }
+  return row;
+}
+
+async function copyToClipboard(text) {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      /* fall through */
+    }
+  }
+  try {
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.append(area);
+    area.select();
+    const ok = document.execCommand('copy');
+    area.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+function makeShareButton(label, getText, fallbackContainer) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'primary-btn share-btn';
+  btn.innerHTML = `${SHARE_ICON_SVG}<span>${label}</span>`;
+  let timer = null;
+  btn.addEventListener('click', async () => {
+    const text = getText();
+    btn.dataset.lastShared = text;
+    const ok = await copyToClipboard(text);
+    const span = btn.querySelector('span');
+    if (ok) {
+      btn.classList.add('copied');
+      span.textContent = 'Copied to clipboard!';
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        btn.classList.remove('copied');
+        span.textContent = label;
+      }, 2200);
+    } else if (fallbackContainer) {
+      let box = fallbackContainer.querySelector('.share-fallback');
+      if (!box) {
+        box = document.createElement('textarea');
+        box.className = 'share-fallback';
+        box.readOnly = true;
+        box.setAttribute('aria-label', 'Shareable result text');
+        fallbackContainer.append(box);
+      }
+      box.value = text;
+      box.focus();
+      box.select();
+      span.textContent = 'Select & copy below';
+    }
+  });
+  return btn;
+}
+
 /* -------------------------------------------------------------------- home */
+
+function setHomeTab(tab) {
+  state.homeTab = tab === 'unlimited' ? 'unlimited' : 'daily';
+  const isDaily = state.homeTab === 'daily';
+  dom.tabDaily.classList.toggle('active', isDaily);
+  dom.tabDaily.setAttribute('aria-selected', String(isDaily));
+  dom.tabUnlimited.classList.toggle('active', !isDaily);
+  dom.tabUnlimited.setAttribute('aria-selected', String(!isDaily));
+  dom.homeDaily.hidden = !isDaily;
+  dom.homeUnlimited.hidden = isDaily;
+}
+
+function updateDailyHeading() {
+  const num = dailyNumber(state.dailyDate);
+  const dateLabel = formatDailyDate(state.dailyDate);
+  const title = num >= 1 ? `Daily #${num} · ${dateLabel}` : `Daily · ${dateLabel}`;
+  clear(dom.dailyHeading);
+  const text = document.createElement('span');
+  text.textContent = title;
+  const pill = document.createElement('span');
+  pill.className = 'pool-pill';
+  pill.textContent = formatGensLabel(state.gens);
+  dom.dailyHeading.append(text, pill);
+}
+
+function renderDailyCards() {
+  updateDailyHeading();
+  clear(dom.dailyGrid);
+
+  const dateKey = state.dailyDate;
+  const normGens = normalizeGens(state.gens);
+  const entry = getDailyEntry(dateKey, normGens);
+
+  let completedCount = 0;
+  let completedEffResults = null;
+  let completedHighDraft = null;
+  let completedLowDraft = null;
+
+  for (const game of Object.values(DAILY_GAMES)) {
+    const card = document.createElement('button');
+    card.type = 'button';
+    card.className = `daily-card${game.id === 'effectiveness' ? ' daily-card-featured' : ''}`;
+    card.dataset.daily = game.id;
+    card.disabled = !state.loaded;
+
+    const top = document.createElement('span');
+    top.className = 'daily-card-top';
+
+    const idWrap = document.createElement('span');
+    idWrap.className = 'daily-card-id';
+    if (game.balls) {
+      const balls = document.createElement('span');
+      balls.className = 'daily-balls';
+      for (const b of game.balls) balls.append(pokeball(b, 22));
+      idWrap.append(balls);
+    } else {
+      idWrap.append(pokeball(game.ball, 30));
+    }
+    const rank = document.createElement('span');
+    rank.className = `mode-rank rank-${game.id === 'effectiveness' ? 'master' : game.id}`;
+    rank.textContent = game.badge;
+    idWrap.append(rank);
+
+    const status = document.createElement('span');
+    status.className = 'daily-status status-play';
+    status.textContent = 'Play';
+
+    let foot = null;
+
+    if (game.id === 'effectiveness') {
+      const saved = entry.effectiveness;
+      if (saved?.completed && Array.isArray(saved.results) && saved.results.length === DAILY_EFFECTIVENESS_MODES.length) {
+        completedCount++;
+        completedEffResults = saved.results;
+        const s = summarizeEffectiveness(saved.results);
+        card.classList.add('is-done');
+        status.className = 'daily-status status-done';
+        status.textContent = `${s.correctCount}/${s.totalRounds} · ${s.totalPoints} pts`;
+        foot = document.createElement('span');
+        foot.className = 'daily-card-foot';
+        foot.append(pipRow(saved.results.map((r) => r.tier)));
+        const outcome = document.createElement('span');
+        outcome.className = `daily-card-outcome${s.correctCount === s.totalRounds ? ' is-good' : ''}`;
+        outcome.textContent = 'Completed · tap to view & share';
+        foot.append(outcome);
+      } else if (saved?.guesses?.length > 0) {
+        card.classList.add('is-progress');
+        status.className = 'daily-status status-progress';
+        status.textContent = `Round ${saved.guesses.length + 1}/5`;
+        foot = document.createElement('span');
+        foot.className = 'daily-card-foot';
+        const tiers = DAILY_EFFECTIVENESS_MODES.map((_, i) => saved.results?.[i]?.tier || null);
+        foot.append(pipRow(tiers));
+        const outcome = document.createElement('span');
+        outcome.className = 'daily-card-outcome';
+        outcome.textContent = 'In progress · tap to resume';
+        foot.append(outcome);
+      }
+    } else if (state.loaded) {
+      const saved = entry[game.id];
+      const picks = Array.isArray(saved?.picks) ? saved.picks : [];
+      if (picks.length > 0) {
+        const draft = replayDailyStatDraft(game.id, dateKey, state.all, normGens, picks);
+        if (draft.complete) {
+          completedCount++;
+          if (game.id === 'stathigh') completedHighDraft = draft;
+          else completedLowDraft = draft;
+          const s = summarizeStatDraft(draft);
+          card.classList.add('is-done');
+          status.className = 'daily-status status-done';
+          status.textContent = `${s.total} BST`;
+          foot = document.createElement('span');
+          foot.className = 'daily-card-foot';
+          foot.append(pipRow(s.qualities));
+          const outcome = document.createElement('span');
+          outcome.className = `daily-card-outcome${s.won ? ' is-good' : ''}`;
+          if (s.won) {
+            outcome.textContent = game.id === 'stathigh' ? 'Beat Arceus! · view & share' : 'Under Magikarp! · view & share';
+          } else if (s.bestTierBeat) {
+            const verb = game.id === 'stathigh' ? 'Beat' : 'Under';
+            outcome.textContent = `${verb} ${s.bestTierBeat.name} · view & share`;
+          } else {
+            outcome.textContent = 'Completed · view & share';
+          }
+          foot.append(outcome);
+        } else {
+          card.classList.add('is-progress');
+          status.className = 'daily-status status-progress';
+          status.textContent = `${draft.picksMade}/6 locked`;
+          foot = document.createElement('span');
+          foot.className = 'daily-card-foot';
+          foot.append(pipRow(STAT_SLOTS.map((s) => (draft.locked[s.index] ? 'mid' : null))));
+          const outcome = document.createElement('span');
+          outcome.className = 'daily-card-outcome';
+          outcome.textContent = 'In progress · tap to resume';
+          foot.append(outcome);
+        }
+      }
+    }
+
+    top.append(idWrap, status);
+
+    const name = document.createElement('span');
+    name.className = 'mode-name';
+    name.textContent = game.id === 'effectiveness' ? `${game.title}: ${game.name}` : game.title;
+
+    const blurb = document.createElement('span');
+    blurb.className = 'mode-blurb';
+    blurb.textContent = game.blurb;
+
+    card.append(top, name, blurb);
+    if (foot) card.append(foot);
+    card.addEventListener('click', () => startDailyGame(game.id));
+    dom.dailyGrid.append(card);
+  }
+
+  // Combined daily share bar once at least 2 daily games are complete.
+  clear(dom.dailyShareBar);
+  if (completedCount >= 2) {
+    dom.dailyShareBar.hidden = false;
+    dom.dailyShareBar.classList.toggle('all-complete', completedCount === 3);
+    const copy = document.createElement('div');
+    copy.className = 'daily-share-copy';
+    const heading = document.createElement('strong');
+    heading.textContent = completedCount === 3
+      ? 'All 3 daily challenges complete!'
+      : `${completedCount} of 3 daily challenges complete`;
+    const sub = document.createElement('span');
+    sub.textContent = `Share your combined ${formatGensLabel(normGens)} results.`;
+    copy.append(heading, sub);
+
+    const shareBtn = makeShareButton(
+      completedCount === 3 ? 'Share All Results' : 'Share Daily Summary',
+      () => formatCombinedDailyShare({
+        dateKey,
+        gens: normGens,
+        effectivenessResults: completedEffResults,
+        stathighDraft: completedHighDraft,
+        statlowDraft: completedLowDraft,
+        url: currentShareBaseUrl(),
+      }),
+      dom.dailyShareBar,
+    );
+    dom.dailyShareBar.append(copy, shareBtn);
+  } else {
+    dom.dailyShareBar.hidden = true;
+  }
+}
 
 function renderModeCards() {
   clear(dom.modesEffect);
@@ -122,9 +469,10 @@ function renderModeCards() {
   clear(dom.modesStats);
   for (const [key, mode] of Object.entries(MODES)) {
     const card = document.createElement('button');
+    card.type = 'button';
     card.className = 'mode-card';
     card.dataset.mode = key;
-    card.disabled = true;   // enabled once pokemon.json has loaded
+    card.disabled = !state.loaded;
 
     const head = document.createElement('span');
     head.className = 'mode-head';
@@ -155,58 +503,485 @@ function renderGenFilter() {
   clear(dom.genFilter);
   for (const gen of GENERATIONS) {
     const btn = document.createElement('button');
+    btn.type = 'button';
     btn.className = 'gen-chip';
     btn.dataset.gen = String(gen.id);
     btn.innerHTML = `<strong>${gen.label}</strong><span>${gen.region}</span>`;
-    btn.setAttribute('aria-pressed', String(state.gens.includes(gen.id)));
-    btn.classList.toggle('on', state.gens.includes(gen.id));
+    const active = state.gens.includes(gen.id);
+    btn.setAttribute('aria-pressed', String(active));
+    btn.classList.toggle('on', active);
     btn.addEventListener('click', () => {
-      state.gens = state.gens.includes(gen.id)
+      const next = state.gens.includes(gen.id)
         ? state.gens.filter((g) => g !== gen.id)
         : [...state.gens, gen.id].sort((a, b) => a - b);
+      state.gens = normalizeGens(next);
       writeJSON(GENS_KEY, state.gens);
+      // Keep URL query param in sync if the page was opened with ?gens=...
+      try {
+        const url = new URL(window.location.href);
+        if (url.searchParams.has('gens')) {
+          if (state.gens.length === 0) url.searchParams.delete('gens');
+          else url.searchParams.set('gens', state.gens.join(','));
+          window.history.replaceState(null, '', url);
+        }
+      } catch {
+        /* ignore */
+      }
       renderGenFilter();
+      renderDailyCards();
     });
     dom.genFilter.append(btn);
   }
 }
 
-function showHome() {
+function showHome(targetTab = null) {
+  if (targetTab) setHomeTab(targetTab);
   state.mode = null;
+  state.daily = null;
   state.question = null;
+  state.answered = false;
   state.inspectedSlot = null;
+  state.dailyDate = pstDateKey();
   dom.home.hidden = false;
   dom.quiz.hidden = true;
+  dom.dailySummary.hidden = true;
   dom.back.hidden = true;
   dom.streak.hidden = true;
-  document.title = 'PokéType — type effectiveness drill';
+  dom.dailyHud.hidden = true;
+  dom.dailyProgress.hidden = true;
+  document.title = 'PokéType — daily Pokémon type & stat challenges';
+  renderDailyCards();
 }
 
-/* -------------------------------------------------------------------- quiz */
+function tickDailyClock() {
+  const now = new Date();
+  const today = pstDateKey(now);
+  const countdown = formatCountdown(msUntilNextPstMidnight(now));
+  dom.dailyCountdown.textContent = `Resets in ${countdown} PST`;
+
+  for (const node of document.querySelectorAll('.js-daily-countdown')) {
+    const originDate = node.dataset.dailyDate;
+    if (originDate && originDate !== today) {
+      node.textContent = 'Today’s new daily puzzle is live!';
+    } else {
+      node.textContent = `Next daily in ${countdown} · resets midnight PST`;
+    }
+  }
+
+  if (today !== state.dailyDate) {
+    state.dailyDate = today;
+    state.dailyStore = pruneDailyStore(state.dailyStore);
+    if (!dom.home.hidden) renderDailyCards();
+  }
+}
+
+/* ----------------------------------------------------------- daily startup */
+
+async function ensureDatasets(needs, card) {
+  if (!needs.length) return true;
+  if (card) card.classList.add('loading');
+  try {
+    if (needs.includes('moves')) await loadMoves();
+    if (needs.includes('learnsets')) await loadLearnsets();
+  } catch (err) {
+    if (card) {
+      card.classList.remove('loading');
+      card.classList.add('failed');
+      const blurb = card.querySelector('.mode-blurb');
+      if (blurb) blurb.textContent = `Could not load the data for this mode (${err.message}).`;
+    }
+    return false;
+  }
+  if (card) card.classList.remove('loading');
+  return true;
+}
+
+async function startDailyGame(gameId) {
+  const game = DAILY_GAMES[gameId];
+  if (!game) return;
+  const card = document.querySelector(`.daily-card[data-daily="${gameId}"]`);
+  const ok = await ensureDatasets(game.needs, card);
+  if (!ok) return;
+
+  const dateKey = pstDateKey();
+  state.dailyDate = dateKey;
+  const normGens = normalizeGens(state.gens);
+  const entry = getDailyEntry(dateKey, normGens);
+
+  dom.back.textContent = '← Daily';
+
+  if (gameId === 'effectiveness') {
+    const puzzle = buildDailyEffectiveness(dateKey, state.all, normGens);
+    const savedGuesses = Array.isArray(entry.effectiveness?.guesses)
+      ? entry.effectiveness.guesses.slice(0, DAILY_EFFECTIVENESS_MODES.length)
+      : [];
+    const results = savedGuesses.map((g, i) => scoreEffectivenessTurn(puzzle.questions[i], g));
+
+    state.daily = {
+      gameId: 'effectiveness',
+      dateKey,
+      number: puzzle.number,
+      gens: normGens,
+      gensKey: puzzle.gensKey,
+      questions: puzzle.questions,
+      step: results.length,
+      results,
+    };
+
+    if (results.length >= DAILY_EFFECTIVENESS_MODES.length) {
+      showDailyEffectivenessSummary();
+      return;
+    }
+    askDailyEffectivenessStep();
+    return;
+  }
+
+  // Daily Beat Arceus or Under Magikarp.
+  const savedPicks = Array.isArray(entry[gameId]?.picks) ? entry[gameId].picks.slice(0, STAT_SLOTS.length) : [];
+  const draft = replayDailyStatDraft(gameId, dateKey, state.all, normGens, savedPicks);
+  state.mode = gameId;
+  state.daily = {
+    gameId,
+    dateKey,
+    number: dailyNumber(dateKey),
+    gens: normGens,
+    gensKey: draft.gensKey,
+    picks: savedPicks,
+  };
+  state.question = draft;
+  state.answered = draft.complete;
+  state.selection = [];
+  state.inspectedSlot = null;
+
+  dom.home.hidden = true;
+  dom.dailySummary.hidden = true;
+  dom.quiz.hidden = false;
+  dom.back.hidden = false;
+  dom.streak.hidden = true;
+  dom.dailyHud.hidden = false;
+  dom.dailyProgress.hidden = true;
+  dom.result.hidden = true;
+  dom.resultExtra.hidden = true;
+  clear(dom.resultExtra);
+  clear(dom.defender);
+  dom.defender.className = 'defender';
+
+  const numLabel = state.daily.number >= 1 ? `Daily #${state.daily.number}` : 'Daily';
+  document.title = `PokéType — ${numLabel} ${game.title}`;
+  clear(dom.modeBanner);
+  dom.modeBanner.append(pokeball(game.ball, 22));
+  const label = document.createElement('span');
+  label.textContent = `${numLabel} · ${game.title} · ${formatGensLabel(normGens)}`;
+  dom.modeBanner.append(label);
+
+  updateDailyHud();
+  renderStatDraft();
+  if (draft.complete) {
+    showDailyStatDraftResult(draft);
+  }
+}
+
+function updateDailyHud() {
+  if (!state.daily) return;
+  if (isDailyEffectiveness()) {
+    const d = state.daily;
+    const round = Math.min(d.step + 1, DAILY_EFFECTIVENESS_MODES.length);
+    const pts = d.results.reduce((s, r) => s + r.points, 0);
+    dom.dailyHud.innerHTML = `<span class="hud-muted">${round}/5</span><strong>${pts} pts</strong>`;
+    return;
+  }
+  if (isDailyDraft() && state.question) {
+    const q = state.question;
+    dom.dailyHud.innerHTML = q.complete
+      ? `<strong>${q.total} BST</strong>`
+      : `<span class="hud-muted">Draft</span><strong>${q.picksMade}/6</strong>`;
+  }
+}
+
+function renderDailyProgress() {
+  clear(dom.dailyProgress);
+  if (!isDailyEffectiveness()) {
+    dom.dailyProgress.hidden = true;
+    return;
+  }
+  const d = state.daily;
+  dom.dailyProgress.hidden = false;
+  DAILY_EFFECTIVENESS_MODES.forEach((modeKey, idx) => {
+    const step = document.createElement('div');
+    step.className = 'progress-step';
+    step.dataset.step = String(idx);
+    const res = d.results[idx];
+    if (res) {
+      step.classList.add(`is-${res.tier}`);
+    } else if (idx === d.step) {
+      step.classList.add('is-current');
+    }
+    step.append(pokeball(MODES[modeKey].ball, 16));
+    const lbl = document.createElement('span');
+    lbl.textContent = SHORT_MODE_LABEL[modeKey];
+    step.append(lbl);
+    dom.dailyProgress.append(step);
+  });
+}
+
+function askDailyEffectivenessStep() {
+  const d = state.daily;
+  const q = d.questions[d.step];
+  state.mode = q.mode;
+  state.question = q;
+  state.answered = false;
+  state.selection = [];
+  state.inspectedSlot = null;
+
+  dom.home.hidden = true;
+  dom.dailySummary.hidden = true;
+  dom.quiz.hidden = false;
+  dom.back.hidden = false;
+  dom.streak.hidden = true;
+  dom.dailyHud.hidden = false;
+  dom.result.hidden = true;
+  dom.resultExtra.hidden = true;
+  clear(dom.resultExtra);
+  dom.next.hidden = false;
+
+  const isLast = d.step === DAILY_EFFECTIVENESS_MODES.length - 1;
+  if (isLast) {
+    dom.next.innerHTML = 'See Daily Score <span class="key-hint">↵</span>';
+  } else {
+    const nextTitle = MODES[DAILY_EFFECTIVENESS_MODES[d.step + 1]].title;
+    dom.next.innerHTML = `Next: ${nextTitle} <span class="key-hint">↵</span>`;
+  }
+
+  const numLabel = d.number >= 1 ? `Daily #${d.number}` : 'Daily';
+  document.title = `PokéType — ${numLabel} ${MODES[q.mode].title}`;
+  clear(dom.modeBanner);
+  dom.modeBanner.append(pokeball(MODES[q.mode].ball, 22));
+  const label = document.createElement('span');
+  label.textContent = `${numLabel} · ${MODES[q.mode].title} · ${MODES[q.mode].name}`;
+  dom.modeBanner.append(label);
+
+  updateDailyHud();
+  renderDailyProgress();
+  renderQuestion(q);
+}
+
+/* ----------------------------------------------------- daily effectiveness */
+
+function describeMatchup(q) {
+  if (q.mode === 'master') {
+    return `${q.attacker.name} (${q.move.name}) → ${q.defender.name}`;
+  }
+  const defTypes = q.defenderTypes.map(cap).join(' / ');
+  if (q.mode === 'ultra') {
+    return `${q.move.name} (${cap(q.attacker)}) → ${q.pokemon.name} (${defTypes})`;
+  }
+  if (q.mode === 'hard') {
+    return `${cap(q.attacker)} → ${q.pokemon.name} (${defTypes})`;
+  }
+  return `${cap(q.attacker)} → ${defTypes}`;
+}
+
+function describeTurnAnswer(r) {
+  if (r.mode === 'master') {
+    const off = r.delta === 0 ? 'exact' : `±${r.delta}%`;
+    return `You: ${r.guess}% · Actual: ${r.actual}% (${off} · ${r.label})`;
+  }
+  if (r.correct) return `Answered ${formatMultiplier(r.actual)}`;
+  return `You: ${formatMultiplier(r.guess)} · Actual: ${formatMultiplier(r.actual)}`;
+}
+
+function unfinishedDailyButtons(excludeGameId, dateKey, gens) {
+  const entry = getDailyEntry(dateKey, gens);
+  const buttons = [];
+  for (const game of Object.values(DAILY_GAMES)) {
+    if (game.id === excludeGameId) continue;
+    const done = game.id === 'effectiveness'
+      ? Boolean(entry.effectiveness?.completed)
+      : (entry[game.id]?.picks?.length || 0) >= STAT_SLOTS.length;
+    if (!done) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'secondary-btn';
+      btn.dataset.nextDaily = game.id;
+      btn.textContent = `Play ${game.title} →`;
+      btn.addEventListener('click', () => startDailyGame(game.id));
+      buttons.push(btn);
+    }
+  }
+  return buttons;
+}
+
+function showDailyEffectivenessSummary() {
+  const d = state.daily;
+  const summary = summarizeEffectiveness(d.results);
+  const numLabel = d.number >= 1 ? `Daily #${d.number}` : 'Daily';
+
+  state.mode = null;
+  state.question = null;
+  state.answered = false;
+
+  dom.home.hidden = true;
+  dom.quiz.hidden = true;
+  dom.dailySummary.hidden = false;
+  dom.back.hidden = false;
+  dom.back.textContent = '← Daily';
+  dom.streak.hidden = true;
+  dom.dailyHud.hidden = false;
+  dom.dailyHud.innerHTML = `<span class="hud-muted">${summary.correctCount}/${summary.totalRounds}</span><strong>${summary.totalPoints} pts</strong>`;
+  document.title = `PokéType — ${numLabel} Score: ${summary.correctCount}/5`;
+
+  clear(dom.dailySummary);
+  const stack = document.createElement('div');
+  stack.className = 'summary-stack';
+
+  // Hero score card
+  const hero = document.createElement('section');
+  hero.className = 'summary-hero card';
+
+  const kicker = document.createElement('div');
+  kicker.className = 'summary-kicker';
+  kicker.textContent = `${numLabel} · ${formatDailyDate(d.dateKey)} · ${formatGensLabel(d.gens)}`;
+
+  const title = document.createElement('h2');
+  title.className = 'summary-title';
+  title.textContent = 'Effectiveness Complete';
+
+  const scoreRow = document.createElement('div');
+  scoreRow.className = 'summary-score-row';
+  const big = document.createElement('strong');
+  big.className = `summary-big${summary.correctCount === summary.totalRounds ? ' is-perfect' : ''}`;
+  big.textContent = `${summary.correctCount} / ${summary.totalRounds}`;
+  const pts = document.createElement('span');
+  pts.className = 'summary-pts';
+  pts.innerHTML = `${summary.totalPoints} <span>/ ${summary.maxPoints} pts</span>`;
+  scoreRow.append(big, pts);
+
+  const tiles = document.createElement('div');
+  tiles.className = 'summary-tiles';
+  d.results.forEach((r) => {
+    const tile = document.createElement('div');
+    tile.className = `summary-tile is-${r.tier}`;
+    tile.append(pokeball(MODES[r.mode].ball, 24));
+    const lbl = document.createElement('span');
+    lbl.className = 'summary-tile-label';
+    lbl.textContent = SHORT_MODE_LABEL[r.mode];
+    const score = document.createElement('span');
+    score.className = 'summary-tile-pts';
+    score.textContent = r.mode === 'master' ? `±${r.delta}%` : (r.correct ? '+100' : '0');
+    tile.append(lbl, score);
+    tiles.append(tile);
+  });
+
+  const actions = document.createElement('div');
+  actions.className = 'summary-actions';
+  const shareBtn = makeShareButton(
+    'Share Score',
+    () => formatEffectivenessShare({
+      dateKey: d.dateKey,
+      gens: d.gens,
+      results: d.results,
+      url: currentShareBaseUrl(),
+    }),
+    hero,
+  );
+  const hubBtn = document.createElement('button');
+  hubBtn.type = 'button';
+  hubBtn.className = 'secondary-btn';
+  hubBtn.textContent = '← Daily Hub';
+  hubBtn.addEventListener('click', () => showHome('daily'));
+  actions.append(shareBtn, hubBtn);
+
+  const countdown = document.createElement('p');
+  countdown.className = 'summary-countdown js-daily-countdown';
+  countdown.dataset.dailyDate = d.dateKey;
+  countdown.textContent = `Next daily in ${formatCountdown(msUntilNextPstMidnight())} · resets midnight PST`;
+
+  hero.append(kicker, title, scoreRow, tiles, actions, countdown);
+  stack.append(hero);
+
+  // Round-by-round breakdown
+  const breakdown = document.createElement('section');
+  breakdown.className = 'summary-breakdown card';
+  const bTitle = document.createElement('h3');
+  bTitle.className = 'summary-section-title';
+  bTitle.textContent = 'Round breakdown';
+  const list = document.createElement('div');
+  list.className = 'summary-list';
+
+  d.questions.forEach((q, idx) => {
+    const r = d.results[idx];
+    const row = document.createElement('div');
+    row.className = `summary-row is-${r.tier}`;
+    row.append(pokeball(MODES[q.mode].ball, 26));
+
+    const main = document.createElement('div');
+    main.className = 'summary-row-main';
+    const topLine = document.createElement('div');
+    topLine.className = 'summary-row-top';
+    const badge = document.createElement('span');
+    badge.className = `mode-rank rank-${q.mode}`;
+    badge.textContent = MODES[q.mode].title;
+    const matchup = document.createElement('span');
+    matchup.textContent = describeMatchup(q);
+    topLine.append(badge, matchup);
+
+    const sub = document.createElement('div');
+    sub.className = 'summary-row-sub';
+    sub.textContent = describeTurnAnswer(r);
+    main.append(topLine, sub);
+
+    const ptsEl = document.createElement('span');
+    ptsEl.className = 'summary-row-pts';
+    ptsEl.textContent = r.points > 0 ? `+${r.points}` : '0';
+
+    row.append(main, ptsEl);
+    list.append(row);
+  });
+  breakdown.append(bTitle, list);
+  stack.append(breakdown);
+
+  // Next daily / Unlimited prompt
+  const moreBtns = unfinishedDailyButtons('effectiveness', d.dateKey, d.gens);
+  const nextCard = document.createElement('section');
+  nextCard.className = 'summary-next card';
+  const nextTitle = document.createElement('h3');
+  nextTitle.className = 'summary-section-title';
+  nextTitle.textContent = moreBtns.length ? 'More daily challenges' : 'Keep playing';
+  const nextRow = document.createElement('div');
+  nextRow.className = 'action-row';
+  for (const b of moreBtns) nextRow.append(b);
+  const unlBtn = document.createElement('button');
+  unlBtn.type = 'button';
+  unlBtn.className = 'secondary-btn';
+  unlBtn.textContent = 'Practice in Unlimited';
+  unlBtn.addEventListener('click', () => showHome('unlimited'));
+  nextRow.append(unlBtn);
+  nextCard.append(nextTitle, nextRow);
+  stack.append(nextCard);
+
+  dom.dailySummary.append(stack);
+}
+
+/* ----------------------------------------------------------- unlimited quiz */
 
 async function startMode(mode) {
   const card = document.querySelector(`.mode-card[data-mode="${mode}"]`);
-  const needs = MODES[mode].needs;
-  if (needs.length) {
-    card.classList.add('loading');
-    try {
-      if (needs.includes('moves')) await loadMoves();
-      if (needs.includes('learnsets')) await loadLearnsets();
-    } catch (err) {
-      card.classList.remove('loading');
-      card.classList.add('failed');
-      card.querySelector('.mode-blurb').textContent = `Could not load the data for this mode (${err.message}).`;
-      return;
-    }
-    card.classList.remove('loading');
-  }
+  const ok = await ensureDatasets(MODES[mode].needs, card);
+  if (!ok) return;
 
+  state.daily = null;
   state.mode = mode;
   state.streak = 0;
   dom.home.hidden = true;
+  dom.dailySummary.hidden = true;
   dom.quiz.hidden = false;
   dom.back.hidden = false;
+  dom.back.textContent = '← Modes';
   dom.streak.hidden = false;
+  dom.dailyHud.hidden = true;
+  dom.dailyProgress.hidden = true;
+  dom.resultExtra.hidden = true;
+  clear(dom.resultExtra);
   document.title = `PokéType — ${MODES[mode].title}`;
 
   clear(dom.modeBanner);
@@ -220,6 +995,7 @@ async function startMode(mode) {
 }
 
 function activeTierId(mode = state.mode) {
+  if (isDailyDraft()) return 'extreme';
   const tiers = STAT_TIERS[mode];
   const saved = state.tier?.[mode];
   return tiers?.some((t) => t.id === saved) ? saved : 'extreme';
@@ -242,12 +1018,18 @@ function ask() {
   state.selection = [];
   state.inspectedSlot = null;
   dom.result.hidden = true;
+  dom.resultExtra.hidden = true;
+  clear(dom.resultExtra);
+  dom.next.hidden = false;
   dom.next.innerHTML = 'Next <span class="key-hint">↵</span>';
+  renderQuestion(state.question);
+}
+
+function renderQuestion(q) {
   clear(dom.subject);
   clear(dom.defender);
   dom.defender.className = 'defender';   // Dex ID swaps it for a spread
 
-  const q = state.question;
   if (q.mode === 'master') return askMaster(q);
   if (q.mode === 'dexid') return askDexid(q);
   if (isStatDraftMode(q.mode)) return askStatDraft(q);
@@ -270,6 +1052,20 @@ function ask() {
   renderMultiplierButtons(q.options);
 }
 
+function advanceQuiz() {
+  if (isDailyEffectiveness()) {
+    state.daily.step += 1;
+    if (state.daily.step < DAILY_EFFECTIVENESS_MODES.length) {
+      askDailyEffectivenessStep();
+    } else {
+      showDailyEffectivenessSummary();
+    }
+    return;
+  }
+  if (isDailyDraft()) return;
+  ask();
+}
+
 /** The sentence above the answers, for every effectiveness mode but Master. */
 function attackPrompt(q) {
   const target = q.pokemon
@@ -288,6 +1084,7 @@ function renderMultiplierButtons(options) {
   options.forEach((mult, i) => {
     const verdict = verdictOf(mult);
     const btn = document.createElement('button');
+    btn.type = 'button';
     btn.className = `answer-btn verdict-${verdict}`;
     btn.dataset.multiplier = String(mult);
     btn.innerHTML = `<span class="key-hint">${i + 1}</span>`
@@ -303,6 +1100,7 @@ function renderTypeGrid() {
   dom.answers.className = 'answers type-grid';
   for (const type of TYPES) {
     const btn = document.createElement('button');
+    btn.type = 'button';
     btn.className = `type-chip type-${type} selectable`;
     btn.dataset.type = type;
     btn.textContent = type;
@@ -311,6 +1109,7 @@ function renderTypeGrid() {
     dom.answers.append(btn);
   }
   live.check = document.createElement('button');
+  live.check.type = 'button';
   live.check.className = 'primary-btn check-btn';
   live.check.textContent = 'Check';
   live.check.disabled = true;
@@ -401,6 +1200,7 @@ function renderSlider(q) {
   live.slider.addEventListener('input', updateSlider);
 
   live.lock = document.createElement('button');
+  live.lock.type = 'button';
   live.lock.className = 'primary-btn';
   live.lock.textContent = 'Lock it in';
   live.lock.addEventListener('click', answerSlider);
@@ -416,12 +1216,34 @@ function updateSlider() {
   live.sliderHp.textContent = `≈ ${Math.round((value / 100) * state.question.result.hp)} of ${state.question.result.hp} HP`;
 }
 
+function recordDailyEffectivenessAnswer(q, guess) {
+  const d = state.daily;
+  const turnResult = scoreEffectivenessTurn(q, guess);
+  d.results[d.step] = turnResult;
+  const guesses = d.results.map((r) => r.guess);
+  const completed = d.results.length >= DAILY_EFFECTIVENESS_MODES.length;
+  saveDailyGameState(d.dateKey, d.gens, 'effectiveness', {
+    guesses,
+    results: d.results,
+    completed,
+  });
+  updateDailyHud();
+  renderDailyProgress();
+  return turnResult;
+}
+
 function answerSlider() {
   if (state.answered) return;
   const q = state.question;
   const guess = Number(live.slider.value);
   const { delta, label, correct } = gradeGuess(guess, q.answer);
-  scoreAnswer(correct);
+  let turnPts = null;
+  if (isDailyEffectiveness()) {
+    state.answered = true;
+    turnPts = recordDailyEffectivenessAnswer(q, guess).points;
+  } else {
+    scoreAnswer(correct);
+  }
 
   live.slider.disabled = true;
   live.lock.hidden = true;
@@ -431,7 +1253,7 @@ function answerSlider() {
   live.hpActual.classList.toggle('over', q.answer >= 100);
   dom.answers.classList.add('answered');
 
-  const { result, move, attacker, defender } = q;
+  const { result, move } = q;
   const stat = move.cls === 'physical' ? 'Atk' : 'Sp. Atk';
   const against_ = move.cls === 'physical' ? 'Def' : 'Sp. Def';
   const detail = [
@@ -447,9 +1269,10 @@ function answerSlider() {
     ...result.notes,
   ].join(' · ');
 
+  const ptsPrefix = turnPts !== null ? `+${turnPts} pts · ` : '';
   showResult(correct, detail, {
     headline: `${label} — it takes ${q.answer}%`,
-    sub: `you said ${guess}%, ${delta === 0 ? 'exactly right' : `${delta} point${delta === 1 ? '' : 's'} off`}`,
+    sub: `${ptsPrefix}you said ${guess}%, ${delta === 0 ? 'exactly right' : `${delta} point${delta === 1 ? '' : 's'} off`}`,
   });
 }
 
@@ -513,6 +1336,7 @@ function renderPokemonOptions(options) {
   dom.answers.className = 'answers pokemon-options';
   options.forEach((pokemon, i) => {
     const btn = document.createElement('button');
+    btn.type = 'button';
     btn.className = 'answer-btn pokemon-option';
     btn.dataset.pokemon = String(pokemon.id);
 
@@ -568,15 +1392,8 @@ function answerPokemon(chosen) {
 
 /* -------------------------------------------------------------- stat draft */
 
-function statQuality(value, direction) {
-  if (direction === 'high') {
-    if (value >= 100) return 'stat-good';
-    if (value >= 70) return 'stat-mid';
-    return 'stat-bad';
-  }
-  if (value <= 45) return 'stat-good';
-  if (value <= 70) return 'stat-mid';
-  return 'stat-bad';
+function statQualityClass(value, direction) {
+  return `stat-${statSlotQuality(value, direction)}`;
 }
 
 function askStatDraft() {
@@ -585,6 +1402,7 @@ function askStatDraft() {
 }
 
 function selectStatTier(tierId) {
+  if (isDailyDraft()) return;
   if (activeTierId() === tierId) return;
   state.tier[state.mode] = tierId;
   writeJSON(TIER_KEY, state.tier);
@@ -605,23 +1423,40 @@ function renderStatDraft() {
   const isHigh = q.direction === 'high';
   const comparison = isHigh ? '>' : '<';
   const evaluation = q.complete ? evaluateStatDraft(q, tier.id) : null;
+  const daily = isDailyDraft();
 
   clear(dom.subject);
 
-  // 4-tier selector pills inside the mode.
-  const picker = document.createElement('div');
-  picker.className = 'tier-picker';
-  for (const t of tiers) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = `tier-btn${t.id === tier.id ? ' on' : ''}`;
-    btn.dataset.tier = t.id;
-    btn.setAttribute('aria-pressed', String(t.id === tier.id));
-    btn.innerHTML = `<strong>${t.label}</strong><span>${t.name} · ${t.bst}</span>`;
-    btn.addEventListener('click', () => selectStatTier(t.id));
-    picker.append(btn);
+  if (daily) {
+    // Non-interactive 4-tier milestone track: lights up every tier cleared on reveal.
+    const cleared = q.complete ? new Set(clearedTiers(q).map((t) => t.id)) : new Set();
+    const ladder = document.createElement('div');
+    ladder.className = 'tier-ladder';
+    for (const t of tiers) {
+      const cell = document.createElement('div');
+      cell.className = 'tier-milestone';
+      if (cleared.has(t.id)) cell.classList.add('is-cleared');
+      else if (t.id === 'extreme') cell.classList.add('is-target');
+      cell.innerHTML = `<strong>${t.name}</strong><span>${comparison} ${t.bst}${cleared.has(t.id) ? ' · cleared' : ''}</span>`;
+      ladder.append(cell);
+    }
+    dom.subject.append(ladder);
+  } else {
+    // 4-tier selector pills inside unlimited mode.
+    const picker = document.createElement('div');
+    picker.className = 'tier-picker';
+    for (const t of tiers) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `tier-btn${t.id === tier.id ? ' on' : ''}`;
+      btn.dataset.tier = t.id;
+      btn.setAttribute('aria-pressed', String(t.id === tier.id));
+      btn.innerHTML = `<strong>${t.label}</strong><span>${t.name} · ${t.bst}</span>`;
+      btn.addEventListener('click', () => selectStatTier(t.id));
+      picker.append(btn);
+    }
+    dom.subject.append(picker);
   }
-  dom.subject.append(picker);
 
   // Target Pokémon banner: sprite, goal, and progress/revealed total.
   const target = document.createElement('div');
@@ -749,7 +1584,7 @@ function renderStatDraft() {
     footer.className = 'stat-slot-value';
     if (q.complete) {
       const val = mon.stats[slot.index];
-      const qual = statQuality(val, q.direction);
+      const qual = statQualityClass(val, q.direction);
       const pct = Math.min(100, Math.round((val / 180) * 100));
       footer.classList.add(qual);
       const num = document.createElement('strong');
@@ -895,7 +1730,7 @@ function renderPickReview(q, slotIndex) {
     main.append(topLine, statSub);
 
     const valWrap = document.createElement('div');
-    valWrap.className = `pick-option-val ${statQuality(opt.value, q.direction)}`;
+    valWrap.className = `pick-option-val ${statQualityClass(opt.value, q.direction)}`;
     const valNum = document.createElement('strong');
     valNum.textContent = String(opt.value);
     const bar = document.createElement('span');
@@ -914,26 +1749,10 @@ function renderPickReview(q, slotIndex) {
   return panel;
 }
 
-function chooseStatSlot(slotIndex) {
-  if (state.answered) return;
-  const before = state.question;
-  if (!before || before.complete || before.locked[slotIndex]) return;
-
-  const next = pickStatSlot(before, slotIndex);
-  state.question = next;
-
-  if (!next.complete) {
-    renderStatDraft();
-    return;
-  }
-
-  const tierId = activeTierId(next.mode);
-  const res = evaluateStatDraft(next, tierId);
-  scoreAnswer(res.won);
-  renderStatDraft();
-
+function statDraftHeadlineAndDetail(draft, tierId, { includeOptimal = false } = {}) {
+  const res = evaluateStatDraft(draft, tierId);
   const { total, tier, won, margin, bestTierBeat } = res;
-  const isHigh = next.direction === 'high';
+  const isHigh = draft.direction === 'high';
   let headline;
   if (won) {
     headline = isHigh
@@ -948,8 +1767,8 @@ function chooseStatSlot(slotIndex) {
       : `Over by ${Math.abs(margin)} — ${total} vs ${tier.name} (${tier.bst})`;
   }
 
-  const parts = STAT_SLOTS.map((s) => `${s.short} ${next.locked[s.index].stats[s.index]}`);
-  const tiers = STAT_TIERS[next.mode];
+  const parts = STAT_SLOTS.map((s) => `${s.short} ${draft.locked[s.index].stats[s.index]}`);
+  const tiers = STAT_TIERS[draft.mode];
   const currentIdx = tiers.findIndex((t) => t.id === tier.id);
   const bestIdx = bestTierBeat ? tiers.findIndex((t) => t.id === bestTierBeat.id) : -1;
   let extra = '';
@@ -963,7 +1782,90 @@ function chooseStatSlot(slotIndex) {
       : ` · Still stays under ${bestTierBeat.name} (${bestTierBeat.bst}).`;
   }
 
-  showResult(won, `${parts.join(' + ')} = ${total}${extra}`, { headline });
+  let prefix = '';
+  if (includeOptimal) {
+    const s = summarizeStatDraft(draft);
+    prefix = `${s.optimalPicks}/${s.choiceCount} optimal picks · `;
+  }
+
+  return { won, headline, detail: `${prefix}${parts.join(' + ')} = ${total}${extra}` };
+}
+
+function showDailyStatDraftResult(draft) {
+  const d = state.daily;
+  const { won, headline, detail } = statDraftHeadlineAndDetail(draft, 'extreme', { includeOptimal: true });
+
+  dom.next.hidden = true;
+  clear(dom.resultExtra);
+  dom.resultExtra.hidden = false;
+
+  const actions = document.createElement('div');
+  actions.className = 'action-row';
+  const shareBtn = makeShareButton(
+    'Share Score',
+    () => formatStatDraftShare({
+      dateKey: d.dateKey,
+      gens: d.gens,
+      draft,
+      url: currentShareBaseUrl(),
+    }),
+    dom.resultExtra,
+  );
+  const hubBtn = document.createElement('button');
+  hubBtn.type = 'button';
+  hubBtn.className = 'secondary-btn';
+  hubBtn.textContent = '← Daily Hub';
+  hubBtn.addEventListener('click', () => showHome('daily'));
+  actions.append(shareBtn, hubBtn);
+
+  for (const btn of unfinishedDailyButtons(d.gameId, d.dateKey, d.gens)) {
+    actions.append(btn);
+  }
+
+  const countdown = document.createElement('p');
+  countdown.className = 'summary-countdown js-daily-countdown';
+  countdown.dataset.dailyDate = d.dateKey;
+  countdown.textContent = `Next daily in ${formatCountdown(msUntilNextPstMidnight())} · resets midnight PST`;
+
+  dom.resultExtra.append(actions, countdown);
+  showResult(won, detail, { headline, focusNext: false });
+}
+
+function chooseStatSlot(slotIndex) {
+  if (state.answered) return;
+  const before = state.question;
+  if (!before || before.complete || before.locked[slotIndex]) return;
+
+  const next = pickStatSlot(before, slotIndex);
+  state.question = next;
+
+  if (isDailyDraft()) {
+    state.daily.picks.push(slotIndex);
+    saveDailyGameState(state.daily.dateKey, state.daily.gens, state.daily.gameId, {
+      picks: state.daily.picks.slice(),
+      completed: next.complete,
+    });
+    updateDailyHud();
+    if (!next.complete) {
+      renderStatDraft();
+      return;
+    }
+    state.answered = true;
+    renderStatDraft();
+    showDailyStatDraftResult(next);
+    return;
+  }
+
+  if (!next.complete) {
+    renderStatDraft();
+    return;
+  }
+
+  const tierId = activeTierId(next.mode);
+  const { won, headline, detail } = statDraftHeadlineAndDetail(next, tierId);
+  scoreAnswer(won);
+  renderStatDraft();
+  showResult(won, detail, { headline });
 }
 
 /* ----------------------------------------------------------------- scoring */
@@ -983,7 +1885,12 @@ function answerMultiplier(chosen) {
   if (state.answered) return;
   const q = state.question;
   const correct = chosen === q.answer;
-  scoreAnswer(correct);
+  if (isDailyEffectiveness()) {
+    state.answered = true;
+    recordDailyEffectivenessAnswer(q, chosen);
+  } else {
+    scoreAnswer(correct);
+  }
 
   for (const btn of dom.answers.querySelectorAll('[data-multiplier]')) {
     btn.disabled = true;
@@ -1043,7 +1950,7 @@ function effectivenessDetail(q) {
   return `${source} → ${sum}`;
 }
 
-function showResult(correct, detail, { headline, sub = '' }) {
+function showResult(correct, detail, { headline, sub = '', focusNext = true }) {
   dom.result.classList.toggle('is-correct', correct);
   dom.result.classList.toggle('is-wrong', !correct);
   const rawHeadline = state.question.mode === 'master' || isStatDraftMode(state.question.mode);
@@ -1052,23 +1959,31 @@ function showResult(correct, detail, { headline, sub = '' }) {
     : `${correct ? 'Correct' : 'Not quite'} — ${headline}`;
   dom.resultDetail.textContent = sub ? `${sub} · ${detail}` : detail;
   dom.result.hidden = false;
-  dom.next.focus({ preventScroll: true });
+  if (focusNext && !dom.next.hidden) dom.next.focus({ preventScroll: true });
 }
 
 /* ------------------------------------------------------------------ wiring */
 
-dom.back.addEventListener('click', showHome);
-dom.next.addEventListener('click', ask);
+dom.tabDaily.addEventListener('click', () => setHomeTab('daily'));
+dom.tabUnlimited.addEventListener('click', () => setHomeTab('unlimited'));
+dom.back.addEventListener('click', () => showHome(state.daily ? 'daily' : 'unlimited'));
+dom.next.addEventListener('click', advanceQuiz);
 
 document.addEventListener('keydown', (event) => {
-  if (!state.mode || event.metaKey || event.ctrlKey || event.altKey) return;
+  if (event.metaKey || event.ctrlKey || event.altKey) return;
+  if (!dom.dailySummary.hidden) {
+    if (event.key === 'Escape') showHome('daily');
+    return;
+  }
+  if (!state.mode) return;
   if (state.answered && (event.key === 'Enter' || event.key === ' ')) {
+    if (isDailyDraft()) return;
     event.preventDefault();
-    ask();
+    advanceQuiz();
     return;
   }
   if (event.key === 'Escape') {
-    showHome();
+    showHome(state.daily ? 'daily' : 'unlimited');
     return;
   }
   if (state.answered) {
@@ -1108,12 +2023,19 @@ document.addEventListener('keydown', (event) => {
   if (index >= 0 && index < options.length) answerMultiplier(options[index]);
 });
 
+setHomeTab(state.homeTab);
+renderDailyCards();
 renderModeCards();
+tickDailyClock();
+setInterval(tickDailyClock, 1000);
+
 loadPokemon()
   .then((all) => {
     state.all = all;
+    state.loaded = true;
     renderGenFilter();
-    for (const card of document.querySelectorAll('.mode-card')) card.disabled = false;
+    renderDailyCards();
+    renderModeCards();
   })
   .catch((err) => {
     const banner = document.createElement('p');

@@ -81,23 +81,23 @@ function groupByMultiplier(candidates, typeOf) {
 }
 
 /** Weighted pick of one group, renormalised over whichever groups exist. */
-function pickWeighted(groups) {
+function pickWeighted(groups, rng = Math.random) {
   const keys = [...groups.keys()];
   const total = keys.reduce((sum, k) => sum + (MULTIPLIER_WEIGHTS.get(k) ?? 0.1), 0);
-  let roll = Math.random() * total;
+  let roll = rng() * total;
   for (const key of keys) {
     roll -= MULTIPLIER_WEIGHTS.get(key) ?? 0.1;
-    if (roll <= 0) return randomOf(groups.get(key));
+    if (roll <= 0) return randomOf(groups.get(key), rng);
   }
-  return randomOf(groups.get(keys[keys.length - 1]));
+  return randomOf(groups.get(keys[keys.length - 1]), rng);
 }
 
-function pickAttackingType(defenderTypes) {
-  return pickWeighted(groupByMultiplier(TYPES, (t) => multiplier(t, defenderTypes)));
+function pickAttackingType(defenderTypes, rng = Math.random) {
+  return pickWeighted(groupByMultiplier(TYPES, (t) => multiplier(t, defenderTypes)), rng);
 }
 
-function pickMove(defenderTypes, moves) {
-  return pickWeighted(groupByMultiplier(moves, (m) => multiplier(m.type, defenderTypes)));
+function pickMove(defenderTypes, moves, rng = Math.random) {
+  return pickWeighted(groupByMultiplier(moves, (m) => multiplier(m.type, defenderTypes)), rng);
 }
 
 // Real dual typings only, so Medium never asks about a combination no Pokémon
@@ -139,31 +139,31 @@ function bucketOf(percent) {
  * is therefore worth reading in full, rather than "guess 30% and be roughly
  * right most of the time".
  */
-function masterQuestion(gens) {
+function masterQuestion(gens, rng = Math.random, recentMap = recent) {
   const moves = movePool(gens);
   const moveIds = new Set(moves.map((m) => m.id));
   const attackers = attackerPool(gens, moveIds);
   const defenders = pool(gens);
-  const target = Math.floor(Math.random() * BUCKETS);
+  const target = Math.floor(rng() * BUCKETS);
 
   let fallback = null;
   let fallbackDistance = Infinity;
 
   for (let attempt = 0; attempt < 400; attempt++) {
-    const attacker = randomOf(attackers);
+    const attacker = randomOf(attackers, rng);
     const known = learnsetOf(attacker.id).filter((id) => moveIds.has(id));
-    const move = moveById(randomOf(known));
-    const defender = randomOf(defenders);
+    const move = moveById(randomOf(known, rng));
+    const defender = randomOf(defenders, rng);
     if (defender.id === attacker.id) continue;
-    const stage = randomOf(STAGES);
+    const stage = randomOf(STAGES, rng);
 
     // One ability each, drawn from everything that Pokémon can actually have
     // (hidden slot included). Both are shown, so Levitate is a fair question
     // rather than a trick — and most draws are no-ops, which is the point:
     // you have to check.
     const abilities = {
-      attacker: randomOf(attacker.abilities ?? []),
-      defender: randomOf(defender.abilities ?? []),
+      attacker: randomOf(attacker.abilities ?? [], rng),
+      defender: randomOf(defender.abilities ?? [], rng),
     };
 
     const result = calculate(attacker, move, defender, stage, abilities);
@@ -174,8 +174,10 @@ function masterQuestion(gens) {
 
     const distance = Math.abs(bucketOf(result.percent) - target);
     if (distance === 0) {
-      recent.master.push(attacker.id);
-      if (recent.master.length > 12) recent.master.shift();
+      if (recentMap.master) {
+        recentMap.master.push(attacker.id);
+        if (recentMap.master.length > 12) recentMap.master.shift();
+      }
       return question;
     }
     if (distance < fallbackDistance) {
@@ -197,10 +199,10 @@ export const DEXID_OPTIONS = 4;
 const ABILITY_CHANCE = 0.3;
 
 /** Fisher-Yates, so the answer is not always in the same slot. */
-function shuffle(list) {
+function shuffle(list, rng = Math.random) {
   const out = list.slice();
   for (let i = out.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
+    const j = Math.floor(rng() * (i + 1));
     [out[i], out[j]] = [out[j], out[i]];
   }
   return out;
@@ -219,14 +221,14 @@ function shuffle(list) {
  * produces the same spread - but when an ability has bent the answer's, it is
  * rejected only if it could hold an ability that bends its own the same way.
  */
-function pickDistractors(target, key, candidates) {
+function pickDistractors(target, key, candidates, rng = Math.random) {
   const related = candidates.filter((p) => p.types.some((t) => target.types.includes(t)));
   const chosen = [];
   const taken = new Set([target.id]);
 
   for (const list of [related, candidates]) {
     for (let attempt = 0; attempt < 300 && chosen.length < DEXID_OPTIONS - 1; attempt++) {
-      const p = randomOf(list);
+      const p = randomOf(list, rng);
       if (!p || taken.has(p.id) || couldShowProfile(p, key)) continue;
       taken.add(p.id);
       chosen.push(p);
@@ -260,14 +262,14 @@ function bendersOf(pokemon) {
  * so which of them can hold the ability that does that? The result panel names
  * it either way.
  */
-function dexidQuestion(gens) {
+function dexidQuestion(gens, rng = Math.random, recentMap = recent) {
   const candidates = pool(gens);
-  const benders = Math.random() < ABILITY_CHANCE
+  const benders = rng() < ABILITY_CHANCE
     ? candidates.filter((p) => bendersOf(p).length > 0)
     : [];
 
-  const pokemon = pickFresh(benders.length > 0 ? benders : candidates, recent.dexid);
-  const ability = benders.length > 0 ? randomOf(bendersOf(pokemon)) : null;
+  const pokemon = pickFresh(benders.length > 0 ? benders : candidates, recentMap.dexid, 12, rng);
+  const ability = benders.length > 0 ? randomOf(bendersOf(pokemon), rng) : null;
   const profile = defensiveProfile(pokemon, ability);
 
   return {
@@ -275,7 +277,7 @@ function dexidQuestion(gens) {
     pokemon,
     ability,
     profile,
-    options: shuffle([pokemon, ...pickDistractors(pokemon, profileKey(profile), candidates)]),
+    options: shuffle([pokemon, ...pickDistractors(pokemon, profileKey(profile), candidates, rng)], rng),
     answer: pokemon.id,
   };
 }
@@ -316,14 +318,14 @@ export function isStatDraftMode(mode) {
  * Draws one unique Pokémon for every unlocked slot, excluding anything already
  * locked in, so no species appears twice on screen or in the finished team.
  */
-function rollOpenSlots(candidates, locked) {
+function rollOpenSlots(candidates, locked, rng = Math.random) {
   const taken = new Set(locked.filter(Boolean).map((p) => p.id));
   const available = candidates.filter((p) => !taken.has(p.id));
   const openCount = locked.filter((p) => !p).length;
   const copy = available.slice();
   const drawn = [];
   for (let i = 0; i < openCount; i++) {
-    const j = i + Math.floor(Math.random() * (copy.length - i));
+    const j = i + Math.floor(rng() * (copy.length - i));
     [copy[i], copy[j]] = [copy[j], copy[i]];
     drawn.push(copy[i]);
   }
@@ -331,14 +333,15 @@ function rollOpenSlots(candidates, locked) {
   return locked.map((p) => (p || drawn[cursor++]));
 }
 
-function statDraftQuestion(mode, gens) {
+function statDraftQuestion(mode, gens, { rng = Math.random, board = null } = {}) {
   const locked = Array(STAT_SLOTS.length).fill(null);
   return {
     mode,
     direction: mode === 'stathigh' ? 'high' : 'low',
     gens: gens ? gens.slice() : [],
+    board,
     locked,
-    offered: rollOpenSlots(pool(gens), locked),
+    offered: board ? board[0].slice() : rollOpenSlots(pool(gens), locked, rng),
     history: [],
     picksMade: 0,
     complete: false,
@@ -347,7 +350,7 @@ function statDraftQuestion(mode, gens) {
 }
 
 /** Locks the offered Pokémon for `slotIndex` and rerolls all open slots. */
-export function pickStatSlot(draft, slotIndex) {
+export function pickStatSlot(draft, slotIndex, rng = Math.random) {
   if (draft.complete) return draft;
   if (slotIndex < 0 || slotIndex >= STAT_SLOTS.length) return draft;
   if (draft.locked[slotIndex]) return draft;
@@ -371,7 +374,15 @@ export function pickStatSlot(draft, slotIndex) {
   locked[slotIndex] = draft.offered[slotIndex];
   const picksMade = draft.picksMade + 1;
   const complete = picksMade === STAT_SLOTS.length;
-  const offered = complete ? locked.slice() : rollOpenSlots(pool(draft.gens), locked);
+  let offered;
+  if (complete) {
+    offered = locked.slice();
+  } else if (draft.board) {
+    const row = draft.board[picksMade];
+    offered = locked.map((p, i) => (p || row[i]));
+  } else {
+    offered = rollOpenSlots(pool(draft.gens), locked, rng);
+  }
   const total = complete
     ? locked.reduce((sum, p, i) => sum + p.stats[i], 0)
     : null;
@@ -443,37 +454,41 @@ export function evaluateStatDraft(draft, tierId) {
 /**
  * Builds the next question. `all` is the full dataset, `gens` the generation
  * filter. Modes with a `needs` list require those datasets to be loaded first.
+ * `options` may pass a seeded `rng`, an isolated `recent` map, or a pre-rolled
+ * `board` (used by daily puzzles so unlimited play never perturbs the daily).
  */
-export function nextQuestion(mode, all, gens) {
+export function nextQuestion(mode, all, gens, options = {}) {
+  const { rng = Math.random, recent: recentMap = recent, board = null } = options;
+
   if (mode === 'typeid') {
-    const pokemon = pickFresh(pool(gens), recent.typeid);
+    const pokemon = pickFresh(pool(gens), recentMap.typeid, 12, rng);
     return { mode, pokemon, answer: pokemon.types };
   }
   if (mode === 'master') {
-    return masterQuestion(gens);
+    return masterQuestion(gens, rng, recentMap);
   }
   if (mode === 'dexid') {
-    return dexidQuestion(gens);
+    return dexidQuestion(gens, rng, recentMap);
   }
   if (isStatDraftMode(mode)) {
-    return statDraftQuestion(mode, gens);
+    return statDraftQuestion(mode, gens, { rng, board });
   }
 
   let pokemon = null;
   let defenderTypes;
   if (mode === 'easy') {
-    defenderTypes = [pickFresh(TYPES, recent.easy, 6)];
+    defenderTypes = [pickFresh(TYPES, recentMap.easy, 6, rng)];
   } else if (mode === 'medium') {
-    defenderTypes = pickFresh(realDualTypings(all), recent.medium).slice();
+    defenderTypes = pickFresh(realDualTypings(all), recentMap.medium, 12, rng).slice();
   } else {
-    pokemon = pickFresh(pool(gens), recent[mode]);
+    pokemon = pickFresh(pool(gens), recentMap[mode], 12, rng);
     defenderTypes = pokemon.types;
   }
 
   // Ultra names a move and nothing else — the attacking type has to come from
   // knowing the move, the defending type from knowing the Pokémon.
-  const move = mode === 'ultra' ? pickMove(defenderTypes, movePool(gens)) : null;
-  const attacker = move ? move.type : pickAttackingType(defenderTypes);
+  const move = mode === 'ultra' ? pickMove(defenderTypes, movePool(gens), rng) : null;
+  const attacker = move ? move.type : pickAttackingType(defenderTypes, rng);
   const mult = multiplier(attacker, defenderTypes);
 
   return {

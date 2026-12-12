@@ -34,6 +34,14 @@ const {
   defensiveProfile, profileKey, profileAbilities, couldShowProfile,
 } = await import('../app/js/damage.js');
 const { pokeball, ballLabel } = await import('../app/js/balls.js');
+const {
+  DAILY_GAMES, DAILY_EFFECTIVENESS_MODES,
+  pstDateKey, dailyNumber, formatDailyDate, msUntilNextPstMidnight, formatCountdown,
+  normalizeGens, gensKey, formatGensLabel, parseGensParam, shareUrl,
+  buildDailyEffectiveness, buildDailyStatDraft, replayDailyStatDraft,
+  scoreEffectivenessTurn, summarizeEffectiveness, summarizeStatDraft,
+  formatEffectivenessShare, formatStatDraftShare, formatCombinedDailyShare, clearedTiers,
+} = await import('../app/js/daily.js');
 
 const all = await loadPokemon();
 const moves = await loadMoves();
@@ -269,7 +277,7 @@ test('every source file carries the licence it is actually under', async () => {
   const files = [
     'app/index.html', 'app/styles.css', 'nginx.conf', 'tools/build-dataset.py',
     'app/js/app.js', 'app/js/types.js', 'app/js/data.js', 'app/js/quiz.js',
-    'app/js/damage.js', 'app/js/balls.js',
+    'app/js/damage.js', 'app/js/balls.js', 'app/js/daily.js',
   ];
   for (const file of files) {
     const text = await readFile(new URL(`../${file}`, import.meta.url), 'utf8');
@@ -778,4 +786,232 @@ test('every move can be used by the damage formula', () => {
     assert.ok(m.cls === 'physical' || m.cls === 'special', `${m.name} is ${m.cls}`);
     assert.ok(TYPES.includes(m.type), `${m.name} has type ${m.type}`);
   }
+});
+
+/* ------------------------------------------------------------------- daily */
+
+test('daily rollover happens cleanly at midnight PST (UTC-8)', () => {
+  const beforeMidnight = new Date('2026-12-12T07:59:59.000Z'); // 23:59:59 PST on Dec 11
+  const atMidnight = new Date('2026-12-12T08:00:00.000Z');     // 00:00:00 PST on Dec 12
+
+  assert.equal(pstDateKey(beforeMidnight), '2026-12-11');
+  assert.equal(dailyNumber('2026-12-11'), 1);
+  assert.equal(formatDailyDate('2026-12-11'), 'Dec 11, 2026');
+  assert.equal(msUntilNextPstMidnight(beforeMidnight), 1000);
+  assert.equal(formatCountdown(msUntilNextPstMidnight(beforeMidnight)), '00:00:01');
+
+  assert.equal(pstDateKey(atMidnight), '2026-12-12');
+  assert.equal(dailyNumber('2026-12-12'), 2);
+  assert.equal(formatDailyDate('2026-12-12'), 'Dec 12, 2026');
+  assert.equal(msUntilNextPstMidnight(atMidnight), 86_400_000);
+  assert.equal(formatCountdown(msUntilNextPstMidnight(atMidnight)), '24:00:00');
+});
+
+test('generation pool normalization, labels, URL parsing and share links', () => {
+  assert.deepEqual(normalizeGens([]), []);
+  assert.deepEqual(normalizeGens([1, 2, 3, 4, 5, 6, 7, 8, 9]), []);
+  assert.deepEqual(normalizeGens([3, 1, 3, 99, -1]), [1, 3]);
+
+  assert.equal(gensKey([]), 'all');
+  assert.equal(gensKey([1, 2, 3, 4, 5, 6, 7, 8, 9]), 'all');
+  assert.equal(gensKey([3, 1]), '1,3');
+
+  assert.equal(formatGensLabel([]), 'All Gens');
+  assert.equal(formatGensLabel([1]), 'Gen I');
+  assert.equal(formatGensLabel([1, 2, 3]), 'Gen I–III');
+  assert.equal(formatGensLabel([1, 2, 5, 7, 8]), 'Gen I–II, V, VII–VIII');
+
+  assert.deepEqual(parseGensParam('all'), []);
+  assert.deepEqual(parseGensParam('3,1,2'), [1, 2, 3]);
+  assert.equal(parseGensParam('nope'), null);
+  assert.equal(parseGensParam(null), null);
+
+  assert.equal(shareUrl('https://poketype.wibow.io/index.html?x=1#top', []), 'https://poketype.wibow.io/');
+  assert.equal(shareUrl('https://poketype.wibow.io/', [1, 2, 3]), 'https://poketype.wibow.io/?gens=1,2,3');
+});
+
+test('Daily Effectiveness is deterministic per (day, gens) and isolated from Unlimited play', () => {
+  const first = buildDailyEffectiveness('2026-12-11', all, []);
+  // Play a bunch of unlimited questions to mutate module-level `recent` state.
+  for (let i = 0; i < 40; i++) {
+    for (const m of DAILY_EFFECTIVENESS_MODES) nextQuestion(m, all, []);
+  }
+  const second = buildDailyEffectiveness('2026-12-11', all, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+
+  assert.deepEqual(first.questions.map((q) => q.mode), DAILY_EFFECTIVENESS_MODES);
+  assert.deepEqual(first, second, 'all-9 gens and empty gens must produce identical dailies regardless of prior play');
+
+  // Hard and Ultra should not pick the exact same defender species on the same day.
+  for (let d = 1; d <= 20; d++) {
+    const day = `2026-12-${String(d).padStart(2, '0')}`;
+    const p = buildDailyEffectiveness(day, all, []);
+    assert.notEqual(p.questions[2].pokemon.id, p.questions[3].pokemon.id, `${day} repeated Hard/Ultra species`);
+  }
+
+  // Different day -> different puzzle.
+  const nextDay = buildDailyEffectiveness('2026-12-12', all, []);
+  assert.notDeepEqual(
+    first.questions.map((q) => [q.mode, q.answer, q.pokemon?.id, q.move?.id, q.attacker?.id ?? q.attacker]),
+    nextDay.questions.map((q) => [q.mode, q.answer, q.pokemon?.id, q.move?.id, q.attacker?.id ?? q.attacker]),
+  );
+
+  // Generation filter changes the daily and restricts Hard, Ultra, Master to that gen.
+  const gen1 = buildDailyEffectiveness('2026-12-11', all, [1]);
+  assert.equal(gen1.gensKey, '1');
+  assert.equal(gen1.questions[2].pokemon.gen, 1);
+  assert.equal(gen1.questions[3].pokemon.gen, 1);
+  assert.equal(gen1.questions[3].move.gen, 1);
+  assert.equal(gen1.questions[4].attacker.gen, 1);
+  assert.equal(gen1.questions[4].defender.gen, 1);
+  assert.equal(gen1.questions[4].move.gen, 1);
+});
+
+test('Daily Beat Arceus and Under Magikarp produce deterministic, order-fair 6x6 unique boards', () => {
+  for (const mode of ['stathigh', 'statlow']) {
+    const a = buildDailyStatDraft(mode, '2026-12-11', all, []);
+    const b = buildDailyStatDraft(mode, '2026-12-11', all, []);
+    assert.deepEqual(a.board.map((r) => r.map((p) => p.id)), b.board.map((r) => r.map((p) => p.id)));
+
+    // All 36 board slots are unique Pokemon.
+    const flatIds = a.board.flat().map((p) => p.id);
+    assert.equal(flatIds.length, 36);
+    assert.equal(new Set(flatIds).size, 36, `${mode}: duplicate Pokemon in 6x6 daily board`);
+
+    // Order fairness: two players locking different slots on Turn 1 still see
+    // the exact same Pokemon in every remaining open slot on Turn 2.
+    const afterSlot0 = pickStatSlot(a, 0);
+    const afterSlot5 = pickStatSlot(b, 5);
+    for (const openSlot of [1, 2, 3, 4]) {
+      assert.equal(afterSlot0.offered[openSlot].id, afterSlot5.offered[openSlot].id);
+    }
+
+    // Replaying picks restores identical completed draft + pick history.
+    const picks = [2, 0, 5, 1, 4, 3];
+    const replayed = replayDailyStatDraft(mode, '2026-12-11', all, [], picks);
+    assert.equal(replayed.complete, true);
+    assert.equal(replayed.history.length, 6);
+    assert.equal(new Set(replayed.locked.map((p) => p.id)).size, 6);
+    for (let s = 0; s < 6; s++) assert.ok(rankStatPick(replayed, s));
+
+    // Every individual generation (including smallest, Gen VI = 72) yields 36 unique Pokemon from that gen.
+    for (let gen = 1; gen <= 9; gen++) {
+      const gDraft = buildDailyStatDraft(mode, '2026-12-11', all, [gen]);
+      const gFlat = gDraft.board.flat();
+      assert.equal(new Set(gFlat.map((p) => p.id)).size, 36);
+      assert.ok(gFlat.every((p) => p.gen === gen), `${mode} gen ${gen} leaked another gen`);
+    }
+  }
+
+  // Beat Arceus and Under Magikarp on the same day use independent seeds.
+  const high = buildDailyStatDraft('stathigh', '2026-12-11', all, []);
+  const low = buildDailyStatDraft('statlow', '2026-12-11', all, []);
+  assert.notDeepEqual(high.board[0].map((p) => p.id), low.board[0].map((p) => p.id));
+
+  // Different days produce different boards.
+  const highNext = buildDailyStatDraft('stathigh', '2026-12-12', all, []);
+  assert.notDeepEqual(high.board[0].map((p) => p.id), highNext.board[0].map((p) => p.id));
+});
+
+test('Daily Effectiveness scoring and spoiler-free share formatting', () => {
+  const puzzle = buildDailyEffectiveness('2026-12-11', all, []);
+  const [easy, med, hard, ultra, master] = puzzle.questions;
+
+  const rEasy = scoreEffectivenessTurn(easy, easy.answer);
+  const rMed = scoreEffectivenessTurn(med, med.answer === 1 ? 2 : 1);
+  const rHard = scoreEffectivenessTurn(hard, hard.answer);
+  const rUltra = scoreEffectivenessTurn(ultra, ultra.answer);
+
+  assert.equal(rEasy.points, 100);
+  assert.equal(rEasy.emoji, '🟩');
+  assert.equal(rMed.points, 0);
+  assert.equal(rMed.emoji, '🟥');
+
+  // Master scoring gradient.
+  const exact = scoreEffectivenessTurn(master, master.answer);
+  assert.equal(exact.points, 100);
+  assert.equal(exact.emoji, '🟩');
+
+  const off2Guess = master.answer >= 2 ? master.answer - 2 : master.answer + 2;
+  const off2 = scoreEffectivenessTurn(master, off2Guess);
+  assert.equal(off2.points, 94);
+  assert.equal(off2.emoji, '🟩');
+
+  const off8Guess = master.answer >= 8 ? master.answer - 8 : master.answer + 8;
+  const off8 = scoreEffectivenessTurn(master, off8Guess);
+  assert.equal(off8.points, 76);
+  assert.equal(off8.emoji, '🟨');
+
+  const off15Guess = master.answer >= 15 ? master.answer - 15 : master.answer + 15;
+  const off15 = scoreEffectivenessTurn(master, off15Guess);
+  assert.equal(off15.points, 0);
+  assert.equal(off15.emoji, '🟥');
+
+  const results = [rEasy, rMed, rHard, rUltra, off2];
+  const sum = summarizeEffectiveness(results);
+  assert.equal(sum.correctCount, 4);
+  assert.equal(sum.totalPoints, 394);
+  assert.equal(sum.grid, '🟩🟥🟩🟩🟩');
+
+  const text = formatEffectivenessShare({
+    dateKey: '2026-12-11',
+    gens: [],
+    results,
+    url: 'https://poketype.wibow.io/',
+  });
+  assert.ok(text.includes('PokéType Daily #1 · Dec 11, 2026'));
+  assert.ok(text.includes('Effectiveness (All Gens) — 4/5 · 394/500'));
+  assert.ok(text.includes('🟩🟥🟩🟩🟩 (Master ±2%)'));
+  assert.ok(text.includes('https://poketype.wibow.io/'));
+  assert.ok(!text.includes(hard.pokemon.name), 'share text must not spoil Pokémon names');
+  assert.ok(!text.includes(ultra.move.name), 'share text must not spoil move names');
+});
+
+test('Daily Stat Draft summary, share text and combined daily share', () => {
+  const highDraft = replayDailyStatDraft('stathigh', '2026-12-11', all, [1], [0, 1, 2, 3, 4, 5]);
+  const lowDraft = replayDailyStatDraft('statlow', '2026-12-11', all, [1], [0, 1, 2, 3, 4, 5]);
+  const highSum = summarizeStatDraft(highDraft);
+  const lowSum = summarizeStatDraft(lowDraft);
+
+  assert.equal(highSum.choiceCount, 5);
+  assert.equal(highSum.qualities.length, 6);
+  assert.equal(clearedTiers(highDraft).length, STAT_TIERS.stathigh.filter((t) => highDraft.total > t.bst).length);
+
+  const highText = formatStatDraftShare({
+    dateKey: '2026-12-11',
+    gens: [1],
+    draft: highDraft,
+    url: 'https://poketype.wibow.io/',
+  });
+  assert.ok(highText.includes('Beat Arceus (Gen I)'));
+  assert.ok(highText.includes(`${highSum.total} BST`));
+  assert.ok(highText.includes('https://poketype.wibow.io/?gens=1'));
+  for (const p of highDraft.locked) {
+    assert.ok(!highText.includes(p.name), `share text must not spoil ${p.name}`);
+  }
+
+  const lowText = formatStatDraftShare({
+    dateKey: '2026-12-11',
+    gens: [1],
+    draft: lowDraft,
+    url: 'https://poketype.wibow.io/',
+  });
+  assert.ok(lowText.includes('Under Magikarp (Gen I)'));
+  assert.ok(lowText.includes(`${lowSum.total} BST`));
+
+  const puzzle = buildDailyEffectiveness('2026-12-11', all, [1]);
+  const results = puzzle.questions.map((q) => scoreEffectivenessTurn(q, q.answer));
+  const combined = formatCombinedDailyShare({
+    dateKey: '2026-12-11',
+    gens: [1],
+    effectivenessResults: results,
+    stathighDraft: highDraft,
+    statlowDraft: lowDraft,
+    url: 'https://poketype.wibow.io/',
+  });
+  assert.ok(combined.includes('PokéType Daily #1 · Dec 11, 2026 (Gen I)'));
+  assert.ok(combined.includes('Effectiveness: 5/5 · 500/500 🟩🟩🟩🟩🟩'));
+  assert.ok(combined.includes(`Beat Arceus: ${highSum.total} BST`));
+  assert.ok(combined.includes(`Under Magikarp: ${lowSum.total} BST`));
+  assert.ok(combined.includes('https://poketype.wibow.io/?gens=1'));
+  assert.equal(Object.keys(DAILY_GAMES).length, 3);
 });
